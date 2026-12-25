@@ -1,0 +1,27 @@
+# Exercice 1 : la plus petite Task utile, sans Workspace ni Gateway.
+#   ./scripts/render.sh tasks/01-hello.yaml | ax apply -f -
+#   ax resume task hello      # une Task est créée suspendue
+apiVersion: ax.io/v1alpha1
+kind: Task
+metadata:
+  name: hello
+  atespace: ${ATESPACE}
+spec:
+  # Le profil décrit la sandbox : image (digest obligatoire) et limites. AX en
+  # dérive un ActorTemplate, partagé par toutes les Tasks de même profil.
+  profile:
+    image: "${AGENT_IMAGE}"
+    resources:
+      limits: { cpu: "500m", memory: "512Mi" }
+  # Le runner d'AX (PID 1) survit à cette commande : la sandbox reste joignable
+  # une fois le script terminé. La commande est relancée à chaque resume.
+  commands:
+    - sh
+    - -c
+    - |
+      { uname -a; echo "GREETING=$GREETING"; } > /workspace/hello.txt
+      echo "démarrage à $(date +%T)" >> /workspace/demarrages.txt
+  env:
+    - name: GREETING
+      value: "Bonjour depuis une sandbox AX"
+  debug: true # sert les guest services : nécessaire pour `ax ssh`

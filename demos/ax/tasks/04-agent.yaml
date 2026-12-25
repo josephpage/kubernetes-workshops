@@ -1,0 +1,81 @@
+# Exercice 5 : un agent de code (OpenCode) corrige un projet Python dans sa sandbox.
+#   ./scripts/render.sh tasks/04-agent.yaml | ax apply -f -
+#   ax resume task agent-kata
+#
+# Deux Gateways, deux périmètres : la préparation du Workspace accède à GitHub,
+# l'agent n'y accède pas.
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: kata-setup
+  atespace: ${ATESPACE}
+spec:
+  egress:
+    - https:
+        hostnames: ["github.com"]
+---
+apiVersion: ax.io/v1alpha1
+kind: Gateway
+metadata:
+  name: agent-kata
+  atespace: ${ATESPACE}
+spec:
+  egress:
+    # Passerelle LLM du cluster. L'agent envoie un en-tête Authorization factice ;
+    # la passerelle de sortie de Substrate y met la vraie clé d'accès, lue dans un
+    # Secret Kubernetes que la sandbox ne voit pas.
+    - http:
+        hostnames: ["litellm.llm-gateway.svc.cluster.local"]
+        ports: { numbers: [4000] }
+        effects:
+          replaceHeaders:
+            - header: authorization
+              prefix: "Bearer "
+              credentialUri: "ate-secret://k8s.io/default/llm-gateway/llm-gateway-access/api-key"
+    # Adaptateur de fournisseur chargé par OpenCode au premier lancement, et son
+    # catalogue de modèles.
+    - https:
+        hostnames: ["registry.npmjs.org", "models.opencode.ai"]
+---
+apiVersion: ax.io/v1alpha1
+kind: Workspace
+metadata:
+  name: kata
+  atespace: ${ATESPACE}
+spec:
+  profile:
+    image: "${AGENT_IMAGE}"
+    resources:
+      limits: { cpu: "1", memory: "2Gi" }
+  setup:
+    git:
+      - repo: "https://github.com/josephpage/kubernetes-workshops.git"
+        ref: "${KATA_BRANCH}"
+        dir: repo
+        depth: 1
+    gateway:
+      name: kata-setup
+---
+apiVersion: ax.io/v1alpha1
+kind: Task
+metadata:
+  name: agent-kata
+  atespace: ${ATESPACE}
+spec:
+  workspace:
+    name: kata
+  gateway:
+    name: agent-kata
+  # Pas de `commands` : le runner lance /usr/local/bin/ax-launcher, le lanceur de
+  # l'image (images/agent-runner/ax-launcher), qui lit cet objectif et la
+  # configuration ci-dessous. Une fois terminé avec succès, il n'est pas relancé
+  # aux resume suivants.
+  goal:
+    text: >-
+      Fais passer les tests de ce projet Python (commande : python -m pytest -q).
+      Corrige uniquement calculatrice.py, ne modifie pas les tests. Termine en
+      relançant les tests.
+  config:
+    workdir: repo/demos/ax/kata
+    verify: python -m pytest -q -p no:cacheprovider
+  debug: true

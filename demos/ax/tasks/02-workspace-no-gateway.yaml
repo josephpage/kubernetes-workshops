@@ -1,0 +1,18 @@
+# Exercice 2, première tentative : un Workspace qui clone un dépôt Git, sans
+# Gateway. Sa préparation échoue, c'est voulu.
+#   ./scripts/render.sh tasks/02-workspace-no-gateway.yaml | ax apply -f -
+apiVersion: ax.io/v1alpha1
+kind: Workspace
+metadata:
+  name: chalk
+  atespace: ${ATESPACE}
+spec:
+  profile:
+    image: "${AGENT_IMAGE}"
+    resources:
+      limits: { cpu: "1", memory: "1Gi" }
+  setup:
+    git:
+      - repo: "https://github.com/chalk/chalk.git" # cloné dans /workspace/chalk
+        ref: "main"
+        depth: 3

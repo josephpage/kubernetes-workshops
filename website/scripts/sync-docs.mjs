@@ -58,6 +58,13 @@ const FILE_MAPPING = [
     frontmatter: { description: 'Exposer des services avec une API Gateway et un Ingress Controller.' },
   },
   {
+    source: 'demos/ax/README.md',
+    destination: 'ateliers/ax.md',
+    frontmatter: {
+      description: 'Orchestrer des agents IA sandboxés avec google/ax et Agent Substrate.',
+    },
+  },
+  {
     source: 'docs/workshop-template.md',
     destination: 'conventions/workshop-template.md',
   },
