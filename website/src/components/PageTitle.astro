@@ -1,0 +1,49 @@
+---
+// En-tête de page. Pour un atelier : titre court, fiche (niveau, durée,
+// environnement, public) et progression. Sinon : titre Starlight par défaut.
+import Default from '@astrojs/starlight/components/PageTitle.astro';
+import Jalons from './Jalons.astro';
+
+const { entry } = Astro.locals.starlightRoute;
+const { atelier } = entry.data;
+const fiche = atelier
+  ? [
+      ['Niveau', atelier.niveau],
+      ['Durée', atelier.duree],
+      ['Environnement', atelier.environnement],
+      ['Public', atelier.public],
+    ].filter(([, value]) => value)
+  : [];
+---
+
+{
+  atelier ? (
+    <div class="atelier-tete" data-atelier-page={entry.id}>
+      <h1 id="_top">Atelier {atelier.label}</h1>
+      {(atelier.sousTitre ?? entry.data.description) && (
+        <p class="atelier-sous-titre">{atelier.sousTitre ?? entry.data.description}</p>
+      )}
+      {fiche.length > 0 && (
+        <dl class="atelier-fiche">
+          {fiche.map(([nom, valeur]) => (
+            <div>
+              <dt>{nom}</dt>
+              <dd>{valeur}</dd>
+            </div>
+          ))}
+        </dl>
+      )}
+      {atelier.etapes > 0 && (
+        <div class="atelier-suivi">
+          <Jalons total={atelier.etapes} />
+          <a class="atelier-reprendre" data-reprendre hidden />
+          <button type="button" class="atelier-reset" data-reinitialiser hidden>
+            Remettre à zéro
+          </button>
+        </div>
+      )}
+    </div>
+  ) : (
+    <Default />
+  )
+}

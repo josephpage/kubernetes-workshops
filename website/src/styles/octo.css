@@ -2,61 +2,70 @@
  * Thème OCTO pour Starlight.
  * Charte : bleu marine #0e2356 (octo.com --bs-primary) et cyan #00a3be / #00d2dd.
  *
- * Couche A — palettes via les variables OFFICIELLES de Starlight
- * (mêmes noms que le générateur de thème de la doc Starlight,
- * guide « CSS & Tailwind » → theming) : robuste entre versions.
- * Couche B — « signature OCTO » (header marine, hero en dégradé) :
- * s'appuie sur la structure interne du thème, à revalider visuellement
- * après chaque montée de version de Starlight.
+ * Couche A — palettes via les variables OFFICIELLES de Starlight : robuste
+ * entre versions.
+ * Couche B — bandeau, accueil et ateliers. S'appuie en partie sur la structure
+ * interne du thème (.content-panel, .sl-heading-wrapper, starlight-toc) : à
+ * revalider visuellement après chaque montée de version de Starlight.
  */
 
 /* ============ Couche A — palettes ============ */
 
-/* Mode sombre (défaut Starlight) : accent cyan, gris teintés marine. */
 :root {
   --octo-navy: #0e2356;
   --octo-cyan: #00a3be;
   --octo-cyan-bright: #00d2dd;
+  --octo-attention: #ffb454;
+  --octo-surface: #111b36;
 
-  --sl-color-accent-low: #003a41;
-  --sl-color-accent: #00a3be;
-  --sl-color-accent-high: #9be4ee;
+  --sl-color-accent-low: #0b3a49;
+  --sl-color-accent: #00809a;
+  --sl-color-accent-high: #7fe3ec;
 
   --sl-color-white: #ffffff;
-  --sl-color-gray-1: #eceef2;
-  --sl-color-gray-2: #c0c4cd;
-  --sl-color-gray-3: #888f9e;
-  --sl-color-gray-4: #545b6b;
-  --sl-color-gray-5: #353c4b;
-  --sl-color-gray-6: #242b39;
-  --sl-color-black: #171b26;
+  --sl-color-gray-1: #e8ecf6;
+  --sl-color-gray-2: #c3cbdf;
+  --sl-color-gray-3: #94a0bf;
+  --sl-color-gray-4: #55628a;
+  --sl-color-gray-5: #2a3660;
+  --sl-color-gray-6: #16213f;
+  --sl-color-black: #0a1226;
+  --sl-color-bg-sidebar: #0d1730;
 }
 
-/* Mode clair : accent marine. */
 :root[data-theme='light'] {
-  --sl-color-accent-low: #d5dcf0;
-  --sl-color-accent: #0e2356;
-  --sl-color-accent-high: #0a1a40;
+  --octo-attention: #b35c00;
+  --octo-surface: #f4f6fa;
 
-  --sl-color-white: #171b26;
-  --sl-color-gray-1: #242b39;
-  --sl-color-gray-2: #353c4b;
-  --sl-color-gray-3: #545b6b;
-  --sl-color-gray-4: #888f9e;
-  --sl-color-gray-5: #c0c4cd;
-  --sl-color-gray-6: #eceef2;
-  --sl-color-gray-7: #f5f6f9;
+  --sl-color-accent-low: #d3eff4;
+  --sl-color-accent: #00728a;
+  --sl-color-accent-high: #003f4d;
+
+  --sl-color-white: #0e1a3a;
+  --sl-color-gray-1: #1d294b;
+  --sl-color-gray-2: #333f60;
+  --sl-color-gray-3: #55607e;
+  --sl-color-gray-4: #8690aa;
+  --sl-color-gray-5: #c5cbd9;
+  --sl-color-gray-6: #e9ecf3;
+  --sl-color-gray-7: #f4f6fa;
   --sl-color-black: #ffffff;
+  --sl-color-bg-sidebar: #ffffff;
 }
 
 /* Titres en Outfit, comme octo.com (chargé via @fontsource/outfit). */
 h1, h2, h3, h4, h5, h6, .site-title {
   font-family: 'Outfit', var(--sl-font-system, sans-serif);
+  text-wrap: balance;
+}
+.sl-markdown-content {
+  --sl-text-h2: 1.875rem;
+  --sl-text-h3: 1.375rem;
+  --sl-text-h4: 1.125rem;
 }
 
-/* ============ Couche B — signature OCTO ============ */
+/* ============ Couche B — bandeau supérieur ============ */
 
-/* Bandeau supérieur marine avec titre et icônes blancs, dans les deux modes. */
 :root {
   --sl-color-bg-nav: var(--octo-navy);
 }
@@ -66,14 +75,473 @@ header.header .social-icons a,
 header.header starlight-theme-select label {
   color: #fff;
 }
-
-/* Hero de la page d'accueil : dégradé marine → cyan façon octo.com. */
-[data-has-hero] .hero {
-  background: linear-gradient(140deg, #0e2356 0%, #0a38a7 60%, #00a3be 100%);
-  border-radius: 1rem;
-  padding: 3rem 1.5rem;
+header.header {
+  border-bottom-color: rgb(255 255 255 / 0.16);
 }
-[data-has-hero] .hero h1,
-[data-has-hero] .hero .tagline {
+.site-title img {
+  height: 1.75rem;
+}
+header.header button[data-open-modal] {
+  background: rgb(255 255 255 / 0.1);
+  border-color: rgb(255 255 255 / 0.3);
   color: #fff;
+}
+header.header button[data-open-modal] kbd {
+  background: transparent;
+  color: #fff;
+}
+.sidebar-content .sl-badge {
+  border-color: transparent;
+  background: var(--sl-color-gray-6);
+  color: var(--sl-color-gray-2);
+  font-family: var(--__sl-font);
+}
+
+/* ============ Progression (accueil et ateliers) ============ */
+
+.progression {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  font-size: var(--sl-text-sm);
+}
+.jalons {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  max-width: 16rem;
+}
+.jalons i {
+  flex: 1;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--jalon-vide, var(--sl-color-gray-5));
+}
+.jalons i.fait {
+  background: var(--jalon-fait, var(--sl-color-accent));
+}
+
+/* ============ Accueil ============ */
+
+/* Champ pleine largeur sans débordement horizontal. */
+.accueil-hero,
+.deroule {
+  border-image: conic-gradient(var(--fond) 0 0) fill 0 / 0 / 0 100vmax;
+}
+.accueil-hero {
+  --fond: var(--octo-navy);
+  display: grid;
+  gap: 2.5rem;
+  align-items: center;
+  margin-top: -1.5rem;
+  padding-block: 2.5rem 3rem;
+  color: #fff;
+}
+.accueil-hero h1 {
+  font-size: clamp(2.5rem, 1.5rem + 3.6vw, 4rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+}
+.accueil-hero p {
+  margin-top: 1.25rem;
+  max-width: 34rem;
+  font-size: 1.125rem;
+  line-height: 1.6;
+  color: #d5def5;
+}
+.accueil-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.5rem;
+  margin-top: 2rem;
+}
+.accueil-actions .sl-link-button {
+  margin: 0;
+}
+.accueil-actions .sl-link-button.primary {
+  background: var(--octo-cyan-bright);
+  border-color: var(--octo-cyan-bright);
+  color: var(--octo-navy);
+  font-weight: 600;
+}
+.accueil-actions .sl-link-button.minimal {
+  color: #fff;
+}
+.accueil-hero svg[role='img'] {
+  max-width: 34rem;
+  margin-inline: auto;
+}
+@media (min-width: 56rem) {
+  .accueil-hero {
+    grid-template-columns: 1fr 1.05fr;
+    padding-block: 3.5rem 4rem;
+  }
+}
+
+[data-has-hero] .sl-markdown-content {
+  --sl-text-h2: clamp(1.75rem, 1.4rem + 1.4vw, 2.25rem);
+}
+[data-has-hero] .accueil-hero + .sl-markdown-content {
+  margin-top: 3rem;
+}
+
+.ateliers {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.5rem;
+  margin-top: 1.5rem;
+  padding: 0;
+  list-style: none;
+}
+.ateliers li {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  padding: 1.75rem;
+  border-radius: 0.75rem;
+  background: var(--octo-surface);
+  transition: background-color 0.15s;
+}
+.ateliers li:hover {
+  background: var(--sl-color-accent-low);
+}
+.ateliers h3 {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.1;
+}
+.ateliers h3 a {
+  color: var(--sl-color-white);
+  text-decoration: none;
+}
+.ateliers h3 a::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: 0.75rem;
+}
+.ateliers h3 a:focus-visible {
+  outline: none;
+}
+.ateliers h3 a:focus-visible::after {
+  outline: 3px solid var(--sl-color-accent);
+  outline-offset: 2px;
+}
+.ateliers p {
+  font-size: 1.0625rem;
+  color: var(--sl-color-gray-2);
+}
+.ateliers dl {
+  display: grid;
+  gap: 0.375rem;
+  margin-block: auto 0;
+}
+.ateliers dl div {
+  display: grid;
+  grid-template-columns: 8rem 1fr;
+}
+.ateliers dt {
+  color: var(--sl-color-gray-3);
+}
+.ateliers dd {
+  margin: 0;
+  font-weight: 500;
+  color: var(--sl-color-white);
+}
+.brouillons {
+  margin-block: 2rem 4rem;
+}
+.brouillons h3 {
+  font-size: 1.125rem;
+  font-weight: 600;
+  color: var(--sl-color-white);
+}
+.brouillons ul {
+  margin-top: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+.brouillons li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 1rem;
+  padding-block: 0.5rem;
+}
+.brouillons a {
+  min-width: 7rem;
+  font-weight: 600;
+  color: var(--sl-color-text-accent);
+}
+
+.deroule {
+  --fond: var(--octo-surface);
+  padding-block: 3rem 3.5rem;
+}
+.sl-markdown-content .deroule ol {
+  display: grid;
+  gap: 1.5rem 2rem;
+  margin-top: 1.75rem;
+  padding: 0;
+  list-style: none;
+  counter-reset: phase;
+}
+.sl-markdown-content .deroule li {
+  margin: 0;
+  padding-top: 1rem;
+  border-top: 4px solid var(--sl-color-accent);
+}
+.sl-markdown-content .deroule li strong {
+  font-family: 'Outfit', sans-serif;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--sl-color-white);
+}
+.sl-markdown-content .deroule li p + p {
+  margin-top: 0.375rem;
+}
+.sl-markdown-content .deroule li:last-child {
+  border-color: var(--octo-attention);
+}
+.sl-markdown-content .suite {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 2rem;
+  margin-block: 3rem 1rem;
+}
+.sl-markdown-content .suite div {
+  margin: 0;
+}
+.sl-markdown-content .suite ul {
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content .suite li {
+  margin-top: 0.5rem;
+}
+@media (min-width: 60rem) {
+  .sl-markdown-content .deroule ol {
+    grid-template-columns: repeat(5, 1fr);
+  }
+}
+
+/* ============ Page d'atelier ============ */
+
+.content-panel:has(.atelier-tete) {
+  background: var(--octo-navy);
+  padding-block: 2rem 2.25rem;
+}
+.atelier-tete {
+  color: #fff;
+}
+.atelier-tete h1 {
+  font-size: clamp(2.25rem, 1.75rem + 2vw, 3rem);
+  font-weight: 600;
+  line-height: 1.05;
+  letter-spacing: -0.015em;
+}
+.atelier-sous-titre {
+  margin-top: 0.75rem;
+  font-size: 1.1875rem;
+  line-height: 1.45;
+  color: #d5def5;
+}
+.atelier-fiche {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 1.125rem 2rem;
+  margin-top: 1.75rem;
+}
+.atelier-fiche dt {
+  font-size: var(--sl-text-sm);
+  color: #a9b8e0;
+}
+.atelier-fiche dd {
+  margin: 0;
+  line-height: 1.5;
+}
+.atelier-suivi {
+  --jalon-vide: #3c5598;
+  --jalon-fait: var(--octo-cyan-bright);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.5rem;
+  margin-top: 1.75rem;
+}
+.atelier-suivi .progression {
+  flex: 1 1 18rem;
+}
+.atelier-reprendre {
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: var(--octo-cyan-bright);
+  color: var(--octo-navy);
+  font-weight: 600;
+  text-decoration: none;
+}
+.atelier-reprendre:hover {
+  background: #7df0f5;
+}
+.atelier-reset {
+  padding: 0.5rem 0;
+  border: 0;
+  background: none;
+  color: #d5def5;
+  font: inherit;
+  font-size: var(--sl-text-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.atelier-suivi [hidden] {
+  display: none;
+}
+.content-panel:has(.atelier-tete) :focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 3px;
+}
+
+/* Les filets entre sections font doublon avec les grands titres. */
+.sl-markdown-content hr:has(+ .sl-heading-wrapper) {
+  display: none;
+}
+.sl-markdown-content .sl-heading-wrapper.level-h2:not(:first-child) {
+  margin-top: 3.5rem;
+}
+
+/* Étapes : le numéro passe au-dessus du titre, dans un repère bien visible. */
+.sl-markdown-content .sl-heading-wrapper:has(h3[data-etape]) {
+  margin-top: 3rem;
+  padding-top: 1.25rem;
+  border-top: 4px solid var(--sl-color-gray-5);
+}
+.sl-markdown-content .sl-heading-wrapper:has(h3[data-etape].fait) {
+  border-color: var(--sl-color-accent);
+}
+h3[data-etape] {
+  font-size: 1.5rem;
+}
+h3[data-etape] .etape-numero {
+  display: block;
+  margin-bottom: 0.25rem;
+  font-size: 1rem;
+  color: var(--sl-color-text-accent);
+}
+h3[data-etape].fait .etape-numero::after {
+  content: ' ✓';
+}
+h3[data-etape] .etape-sep {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+}
+
+.etape-bouton,
+.diagramme-bouton {
+  min-height: 2.75rem;
+  padding: 0.5rem 1.125rem;
+  border: 1px solid var(--sl-color-gray-4);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--sl-color-white);
+  font: inherit;
+  font-weight: 500;
+  cursor: pointer;
+}
+.etape-bouton {
+  display: block;
+  margin-top: 1.75rem !important;
+}
+.etape-bouton:hover,
+.diagramme-bouton:hover {
+  border-color: var(--sl-color-accent);
+  background: var(--sl-color-accent-low);
+}
+.etape-bouton[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--sl-color-accent-low);
+  color: var(--sl-color-accent-high);
+}
+.etape-bouton[aria-pressed='true']::before {
+  content: '✓ ';
+}
+
+/* Sommaire : étapes terminées. */
+starlight-toc a.fait span::after,
+mobile-starlight-toc a.fait span::after {
+  content: ' ✓';
+  color: var(--sl-color-text-accent);
+  font-weight: 700;
+}
+
+/* Objectifs : liste à cocher mentalement. */
+.sl-markdown-content .sl-heading-wrapper:has([data-section='objectifs']) + p + ul {
+  padding: 0;
+  list-style: none;
+}
+.sl-markdown-content .sl-heading-wrapper:has([data-section='objectifs']) + p + ul > li {
+  position: relative;
+  margin-top: 0.625rem;
+  padding-left: 1.875rem;
+}
+.sl-markdown-content .sl-heading-wrapper:has([data-section='objectifs']) + p + ul > li::before {
+  content: '✓';
+  position: absolute;
+  left: 0;
+  font-weight: 700;
+  color: var(--sl-color-text-accent);
+}
+
+/* Nettoyage : à ne pas oublier, un cluster laissé allumé coûte. */
+.sl-markdown-content .sl-heading-wrapper:has([data-section='nettoyage']) {
+  padding-top: 1.25rem;
+  border-top: 4px solid var(--octo-attention);
+}
+
+/* ============ Diagrammes ============ */
+
+.sl-markdown-content .diagramme {
+  margin: 1.5rem 0 0;
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: var(--octo-surface);
+}
+.diagramme pre {
+  margin: 0;
+  overflow-x: auto;
+  font-size: 0.75rem;
+  text-align: center;
+}
+.diagramme .diagramme-bouton {
+  margin-top: 0.75rem;
+}
+.diagramme-plein {
+  width: calc(100vw - 2rem);
+  max-width: none;
+  height: calc(100dvh - 2rem);
+  max-height: none;
+  margin: auto;
+  padding: 1rem;
+  border: 0;
+  border-radius: 0.75rem;
+  background: var(--octo-surface);
+}
+.diagramme-plein[open] {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.diagramme-plein::backdrop {
+  background: rgb(6 12 30 / 0.7);
+}
+.diagramme-vue {
+  flex: 1;
+  overflow: auto;
+}
+.diagramme-vue svg {
+  display: block;
+  margin: auto;
 }

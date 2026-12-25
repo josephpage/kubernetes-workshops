@@ -24,7 +24,9 @@ const GITHUB_REPO_TREE_BASE =
 
 // ---------------------------------------------------------------------------
 // Table de mapping : source (relative à la racine du dépôt) -> destination
-// (relative à src/content/docs/), avec frontmatter optionnel.
+// (relative à src/content/docs/), avec frontmatter optionnel. L'ordre de la
+// table est celui de la navigation. `navLabel` remplace le libellé court
+// déduit du titre.
 // ---------------------------------------------------------------------------
 const FILE_MAPPING = [
   {
@@ -32,20 +34,28 @@ const FILE_MAPPING = [
     destination: 'introduction.md',
   },
   {
-    source: 'demos/crossplane/README.md',
-    destination: 'ateliers/crossplane.md',
-  },
-  {
     source: 'demos/kratix/README.md',
     destination: 'ateliers/kratix.md',
+    frontmatter: {
+      description: 'Construire une plateforme self-service multi-cluster avec des Promises.',
+    },
+  },
+  {
+    source: 'demos/crossplane/README.md',
+    destination: 'ateliers/crossplane.md',
+    frontmatter: {
+      description: 'Construire la même plateforme avec des Compositions, et comparer les deux approches.',
+    },
   },
   {
     source: 'demos/kubeception/README.md',
     destination: 'ateliers/kubeception.md',
+    frontmatter: { description: 'Déployer des clusters Kubernetes dans Kubernetes.' },
   },
   {
     source: 'demos/kong/README.md',
     destination: 'ateliers/kong.md',
+    frontmatter: { description: 'Exposer des services avec une API Gateway et un Ingress Controller.' },
   },
   {
     source: 'docs/workshop-template.md',
@@ -74,10 +84,12 @@ const FILE_MAPPING = [
   {
     source: 'clusters/azure-managed/README.md',
     destination: 'environnements/azure-managed.md',
+    navLabel: 'Azure',
   },
   {
     source: 'clusters/scaleway-kapsule/README.md',
     destination: 'environnements/scaleway-kapsule.md',
+    navLabel: 'Scaleway Kapsule',
   },
 ];
 
@@ -156,6 +168,7 @@ function serializeFrontmatterValue(value) {
   if (typeof value === 'number') return String(value);
   if (typeof value === 'boolean') return String(value);
   // Chaîne : toujours quotée (les titres contiennent ':' et des accents).
+  // Objet : le JSON est du YAML valide.
   return JSON.stringify(value);
 }
 
@@ -245,9 +258,82 @@ function rewriteLinksInContent(content, sourceRelPath) {
 }
 
 // ---------------------------------------------------------------------------
+// Libellé court pour la navigation : « Atelier Kratix : Construire… » ->
+// « Kratix », « Kratix vs Crossplane — Quel socle… » -> « Kratix vs Crossplane ».
+// ---------------------------------------------------------------------------
+function splitTitle(title) {
+  const [head, ...rest] = title.split(/\s+[:—]\s+/);
+  return { label: head.replace(/^Atelier\s+/, ''), subtitle: rest.join(' : ') };
+}
+
+// ---------------------------------------------------------------------------
+// Fiche d'un atelier, lue dans son README : section « Résumé » (niveau, durée,
+// public, environnement), étapes du déroulé et statut de rédaction.
+// ---------------------------------------------------------------------------
+const FACT_KEYS = {
+  niveau: 'niveau',
+  'durée cible': 'duree',
+  public: 'public',
+  'environnement cible': 'environnement',
+};
+const FACT_RE = /^[-*]\s+\*\*([^*]+)\*\*\s*:\s*(.+)$/;
+const STATUT_RE = /^> \*\*Statut\s*:\s*([^*]+?)\.?\*\*\s*(.*)$/m;
+
+function plainText(markdown) {
+  const text = markdown
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .replace(/\*\*|`/g, '')
+    .trim()
+    .replace(/\.$/, '');
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function extractAtelier(body, title) {
+  const { label, subtitle } = splitTitle(title);
+  const atelier = { label, etapes: 0 };
+  if (subtitle) atelier.sousTitre = plainText(subtitle);
+
+  // Mêmes jalons que scripts/remark-atelier.mjs, hors blocs de code.
+  const withoutCode = body.replace(/^\s*```[\s\S]*?^\s*```/gm, '');
+  atelier.etapes = (withoutCode.match(/^### (Étape|Exercice) \d+\s*:/gm) ?? []).length;
+
+  const statut = body.match(STATUT_RE);
+  if (statut) atelier.statut = statut[1].trim();
+
+  const resume = body.match(/^## Résumé\s*\n([\s\S]*?)(?=^## )/m);
+  if (!resume) return { atelier, body };
+
+  let onlyFacts = true;
+  for (const line of resume[1].split('\n')) {
+    if (!line.trim() || line.trim() === '---') continue;
+    const fact = line.match(FACT_RE);
+    const key = fact && FACT_KEYS[fact[1].trim().toLowerCase()];
+    if (key) atelier[key] = plainText(fact[2]);
+    else onlyFacts = false;
+  }
+  // La fiche est affichée en tête de page : on ne la répète pas dans le corps,
+  // sauf si la section contient autre chose.
+  return { atelier, body: onlyFacts ? body.replace(resume[0], '') : body };
+}
+
+// ---------------------------------------------------------------------------
+// Encadrés : alertes GitHub (« > [!WARNING] ») et statut -> asides Starlight.
+// ---------------------------------------------------------------------------
+const ALERTS = { NOTE: 'note', TIP: 'tip', IMPORTANT: 'note', WARNING: 'caution', CAUTION: 'danger' };
+
+function convertAlerts(body) {
+  return body
+    .replace(STATUT_RE, (_, statut, text) => `:::caution[Guide ${statut === 'brouillon' ? 'à l’état de brouillon' : statut}]\n${text}\n:::`)
+    .replace(
+      /^> \[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*\n((?:^>.*(?:\n|$))+)/gm,
+      (_, type, quoted) => `:::${ALERTS[type]}\n${quoted.replace(/^> ?/gm, '').trimEnd()}\n:::\n`,
+    );
+}
+
+// ---------------------------------------------------------------------------
 // Copie + frontmatter + réécriture des liens.
 // ---------------------------------------------------------------------------
-function syncFile(entry) {
+function syncFile(entry, index) {
   const sourceAbs = path.join(REPO_ROOT, entry.source);
   if (!fs.existsSync(sourceAbs)) {
     fail(
@@ -259,15 +345,26 @@ function syncFile(entry) {
   const { frontmatter: existingFrontmatter, body } = splitFrontmatter(rawContent);
 
   const { title, body: bodyWithoutH1 } = extractTitle(body, entry.source);
+  const isAtelier = entry.destination.startsWith('ateliers/');
+  const { atelier, body: content } = isAtelier
+    ? extractAtelier(bodyWithoutH1, title)
+    : { atelier: undefined, body: bodyWithoutH1 };
 
   const additions = {
     title,
+    sidebar: {
+      label: entry.navLabel ?? splitTitle(title).label,
+      // Les guides en cours de rédaction passent après les ateliers complets.
+      order: index + (atelier?.statut ? 1000 : 0),
+      ...(atelier?.statut ? { badge: { text: 'Brouillon', variant: 'caution' } } : {}),
+    },
+    ...(atelier ? { atelier } : {}),
     editUrl: `${GITHUB_REPO_BLOB_BASE}/${toPosix(entry.source)}`,
     ...(entry.frontmatter ?? {}),
   };
 
   const frontmatterBlock = buildFrontmatter(existingFrontmatter, additions);
-  const rewrittenBody = rewriteLinksInContent(bodyWithoutH1, entry.source);
+  const rewrittenBody = rewriteLinksInContent(convertAlerts(content), entry.source);
 
   const finalContent = `${frontmatterBlock}\n${rewrittenBody}`;
 
@@ -281,7 +378,7 @@ function run() {
 
   let count = 0;
   for (const entry of FILE_MAPPING) {
-    syncFile(entry);
+    syncFile(entry, count);
     count += 1;
   }
 
