@@ -1,0 +1,23 @@
+---
+// Bandeau d'accueil pleine largeur. Textes et boutons : frontmatter `hero`.
+import { LinkButton } from '@astrojs/starlight/components';
+import ClusterIllustration from './ClusterIllustration.astro';
+
+const { data } = Astro.locals.starlightRoute.entry;
+const { title = data.title, tagline, actions = [] } = data.hero ?? {};
+---
+
+<div class="accueil-hero">
+  <div>
+    <h1 id="_top">{title}</h1>
+    {tagline && <p>{tagline}</p>}
+    <div class="accueil-actions">
+      {actions.map(({ text, link, variant, icon }) => (
+        <LinkButton href={link} variant={variant} icon={icon?.type === 'icon' ? icon.name : undefined}>
+          {text}
+        </LinkButton>
+      ))}
+    </div>
+  </div>
+  <ClusterIllustration />
+</div>

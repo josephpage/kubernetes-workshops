@@ -1,0 +1,12 @@
+---
+// Barre de progression : un segment par étape, rempli par src/scripts/progression.js.
+interface Props {
+  total: number;
+}
+const { total } = Astro.props;
+---
+
+<div class="progression">
+  <div class="jalons" aria-hidden="true">{Array.from({ length: total }, () => <i />)}</div>
+  <span data-progression-texte>{total} étapes</span>
+</div>
