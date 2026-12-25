@@ -23,6 +23,19 @@ Le script extrait le titre H1 en frontmatter `title`, pose un `editUrl`
 pointant vers le fichier source sur GitHub, et réécrit les liens relatifs
 (routes du site pour les fichiers synchronisés, URLs GitHub pour le reste).
 
+Pour chaque atelier, il en tire aussi une fiche affichée en tête de page et sur
+la carte de l'accueil :
+
+- niveau, durée, environnement et public, lus dans la section `## Résumé`
+  (`- **Niveau** : …`) ;
+- le nombre d'étapes, compté sur les titres `### Étape 1 : …` et
+  `### Exercice 1 : …` ;
+- le statut de rédaction, si le README contient `> **Statut : brouillon.** …`.
+
+Un nouvel atelier n'a donc besoin que d'une entrée dans `FILE_MAPPING` pour
+apparaître dans la navigation et sur l'accueil. Les alertes GitHub
+(`> [!WARNING]`) deviennent des encadrés Starlight.
+
 Dans `src/content/docs/`, les chemins générés (`introduction.md`,
 `ateliers/`, `comparatifs/`, `conventions/`, `environnements/`) sont
 git-ignorés ; `index.mdx` (page d'accueil) est écrit à la main et commité.
@@ -40,9 +53,15 @@ pnpm run check     # typecheck astro (sync automatique)
 ## Thème et fonctionnalités
 
 - **Thème OCTO** : [`src/styles/octo.css`](src/styles/octo.css) — couche A
-  (palettes marine/cyan via les variables officielles Starlight, robuste) et
-  couche B (header marine, hero en dégradé ; s'appuie sur des sélecteurs
-  internes du thème, à revalider après chaque montée de version de Starlight).
+  (palettes via les variables officielles Starlight, robuste) et couche B
+  (bandeau, accueil, ateliers ; s'appuie en partie sur la structure interne du
+  thème, à revalider après chaque montée de version de Starlight).
+- **Composants** : [`src/components/`](src/components/) remplace `Hero` et
+  `PageTitle` de Starlight et fournit la liste des ateliers de l'accueil.
+- **Progression** : [`src/scripts/progression.js`](src/scripts/progression.js)
+  ajoute un bouton à la fin de chaque étape et garde les étapes terminées dans
+  le `localStorage` du navigateur (aucune donnée envoyée). Les étapes sont
+  repérées au build par [`scripts/remark-atelier.mjs`](scripts/remark-atelier.mjs).
 - **Recherche** : Pagefind, intégré à Starlight (index construit au build).
 - **Mermaid** : rendu côté client par
   [`src/scripts/mermaid-init.js`](src/scripts/mermaid-init.js) — mermaid est

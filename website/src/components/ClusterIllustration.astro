@@ -1,0 +1,67 @@
+---
+// Un cluster en vue isométrique : trois nœuds portent leurs pods, un quatrième
+// attend celui que le scheduler est en train de placer.
+type P3 = [number, number, number];
+const U = 25;
+const iso = ([x, y, z]: P3) => [(x - y) * U * 0.866, (x + y) * U * 0.5 - z * U];
+const pts = (...p: P3[]) => p.map((q) => iso(q).map((n) => n.toFixed(1)).join(',')).join(' ');
+
+function bloc(x: number, y: number, z: number, w: number, d: number, h: number, ton: string) {
+  const t = z + h;
+  return {
+    ton,
+    haut: pts([x, y, t], [x + w, y, t], [x + w, y + d, t], [x, y + d, t]),
+    gauche: pts([x, y + d, t], [x + w, y + d, t], [x + w, y + d, z], [x, y + d, z]),
+    droite: pts([x + w, y, t], [x + w, y + d, t], [x + w, y + d, z], [x + w, y, z]),
+  };
+}
+
+const noeuds = [
+  { x: 0.6, y: 0.6, pods: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+  { x: 6, y: 0.6, pods: [[0, 0], [1, 0], [0, 1]] },
+  { x: 0.6, y: 6, pods: [[0, 0], [1, 0], [1, 1]] },
+  { x: 6, y: 6, pods: [[1, 0], [0, 1]] },
+];
+const pod = (n: { x: number; y: number }, [i, j]: number[]) => [n.x + 0.55 + i * 1.9, n.y + 0.55 + j * 1.9] as const;
+
+const socle = bloc(0, 0, 0, 11, 11, 0.7, 'socle');
+const blocs = noeuds.flatMap((n) => [
+  bloc(n.x, n.y, 0.7, 4.4, 4.4, 0.45, 'noeud'),
+  ...n.pods.map((p) => bloc(...pod(n, p), 1.15, 1.4, 1.4, 1.4, 'pod')),
+]);
+const [cx, cy] = pod(noeuds[3], [1, 1]);
+const cible = pts([cx, cy, 1.15], [cx + 1.4, cy, 1.15], [cx + 1.4, cy + 1.4, 1.15], [cx, cy + 1.4, 1.15]);
+const nouveau = bloc(cx, cy, 4.6, 1.4, 1.4, 1.4, 'nouveau');
+const guides = ([[cx, cy + 1.4], [cx + 1.4, cy + 1.4], [cx + 1.4, cy]] as const).map(([x, y]) => pts([x, y, 1.15], [x, y, 4.6]));
+---
+
+<svg viewBox="-242 -36 484 336" role="img" aria-label="Un cluster Kubernetes : quatre nœuds, leurs pods, et un nouveau pod en cours de placement.">
+  {[socle, ...blocs].map((b) => (
+    <g class={b.ton}>
+      <polygon class="g" points={b.gauche} />
+      <polygon class="d" points={b.droite} />
+      <polygon class="h" points={b.haut} />
+    </g>
+  ))}
+  <polygon class="cible" points={cible} />
+  {guides.map((g) => <polyline class="guide" points={g} />)}
+  <g class="nouveau">
+    <polygon class="g" points={nouveau.gauche} />
+    <polygon class="d" points={nouveau.droite} />
+    <polygon class="h" points={nouveau.haut} />
+  </g>
+</svg>
+
+<style>
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .socle .h { fill: #1c3f94; } .socle .g { fill: #132c6b; } .socle .d { fill: #0b1c47; }
+  .noeud .h { fill: #3563c9; } .noeud .g { fill: #264ca0; } .noeud .d { fill: #1b3a80; }
+  .pod .h { fill: #ffffff; } .pod .g { fill: #c3d0ee; } .pod .d { fill: #8ea3d3; }
+  .nouveau .h { fill: #7df0f5; } .nouveau .g { fill: #00d2dd; } .nouveau .d { fill: #00a3be; }
+  .cible { fill: #0e2356; stroke: #00d2dd; stroke-width: 2; stroke-dasharray: 5 4; }
+  .guide { stroke: #00d2dd; stroke-width: 1.5; stroke-dasharray: 3 5; }
+  @media (prefers-reduced-motion: no-preference) {
+    g.nouveau { animation: placer 4s ease-in-out infinite alternate; }
+    @keyframes placer { to { transform: translateY(26px); } }
+  }
+</style>

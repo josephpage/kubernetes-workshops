@@ -1,44 +1,79 @@
 ---
 title: Kubernetes Workshops
-description: Ateliers pratiques Kubernetes — OCTO Technology & Octo Academy
+description: Ateliers pratiques Kubernetes d'OCTO Technology et d'Octo Academy
 template: splash
 editUrl: false
 hero:
-  title: Kubernetes Workshops
-  tagline: Ateliers pratiques Kubernetes — OCTO Technology & Octo Academy
+  title: Apprendre Kubernetes en pratiquant
+  tagline: Des ateliers guidés à jouer sur un vrai cluster, avec les commandes à copier et de quoi vérifier le résultat. Pour les consultants OCTO Technology et les participants d'Octo Academy.
   actions:
-    - text: Commencer
-      link: /introduction/
-      icon: right-arrow
+    - text: Choisir un atelier
+      link: '#choisir-un-atelier'
+      icon: down-arrow
     - text: Voir sur GitHub
       link: https://github.com/josephpage/kubernetes-workshops
       icon: external
       variant: minimal
 ---
 
-import { CardGrid, LinkCard } from '@astrojs/starlight/components';
+import ListeAteliers from '../../components/ListeAteliers.astro';
 
-## Les ateliers
+## Choisir un atelier
 
-<CardGrid>
-  <LinkCard
-    title="Kratix"
-    description="Construire une Internal Developer Platform avec des Promises"
-    href="/ateliers/kratix/"
-  />
-  <LinkCard
-    title="Crossplane"
-    description="La même plateforme self-service avec XRD + Compositions"
-    href="/ateliers/crossplane/"
-  />
-  <LinkCard
-    title="Kubeception"
-    description="Des clusters Kubernetes dans Kubernetes"
-    href="/ateliers/kubeception/"
-  />
-  <LinkCard
-    title="Kong"
-    description="API Gateway et Ingress Controller sur Kubernetes"
-    href="/ateliers/kong/"
-  />
-</CardGrid>
+<ListeAteliers />
+
+<section class="deroule">
+
+## Comment se joue un atelier
+
+1. **Préparer**
+
+   Installer les outils demandés et provisionner le cluster.
+
+2. **Pratiquer**
+
+   Suivre les étapes une à une et cocher celles qui sont terminées.
+
+3. **Valider**
+
+   Lancer les commandes de vérification et comparer le résultat.
+
+4. **Débriefer**
+
+   Répondre aux questions pour consolider ce qui a été vu.
+
+5. **Nettoyer**
+
+   Détruire les ressources pour ne pas payer un cluster oublié.
+
+</section>
+
+<section class="suite">
+
+<div>
+
+### Comparer les approches
+
+- [Kratix ou Crossplane ?](/comparatifs/kratix-vs-crossplane-comparison/)
+- [Recommandations Platform Engineering](/comparatifs/platform-engineering-recommendations/)
+
+</div>
+<div>
+
+### Préparer un cluster
+
+- [Scaleway Kapsule](/environnements/scaleway-kapsule/)
+- [Azure](/environnements/azure-managed/)
+
+</div>
+<div>
+
+### Créer un atelier
+
+- [Principes du dépôt](/introduction/)
+- [Modèle d'atelier](/conventions/workshop-template/)
+- [Checklist qualité](/conventions/workshop-quality-checklist/)
+
+</div>
+
+</section>
