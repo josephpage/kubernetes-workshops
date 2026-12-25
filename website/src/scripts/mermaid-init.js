@@ -74,7 +74,7 @@ if (blocks.length > 0) {
       view.replaceChildren(svg);
       dialog.showModal();
       const { width } = svg.viewBox.baseVal;
-      const scale = Math.min(1, Math.max(0.65, view.clientWidth / width));
+      const scale = Math.min(1, Math.max(0.6, view.clientWidth / width));
       svg.style.width = `${Math.floor(width * scale)}px`;
     });
     el.after(button);
