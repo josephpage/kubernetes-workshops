@@ -1,28 +1,31 @@
 #!/usr/bin/env bash
-# Nettoyage de la variante locale : supprime ce que l'atelier a installé dans le
-# cluster k3s du profil Colima, le registre local et les fichiers générés.
-# La VM et le cluster sont conservés (ils servent à d'autres ateliers).
+# Nettoyage de la variante locale : supprime le cluster kind créé par
+# `ax local start` (avec ses volumes), le registre local et les fichiers générés.
 source "$(dirname "$0")/../scripts/lib.sh"
 
-require_cmd colima docker kubectl
+require_cmd docker
 load_workshop_env
 [[ "${AX_CLOUD}" == "local" ]] || die "${WORKSHOP_ENV} n'est pas celui de la variante locale (AX_CLOUD=${AX_CLOUD})"
-COLIMA_PROFILE="${CLUSTER_NAME#colima-}"
+require_cmd ax
 
-log "Suppression des namespaces de l'atelier"
-kubectl delete namespace llm-gateway ax-system ax-workers ate-system --ignore-not-found --timeout=5m \
-  || die "des namespaces sont encore en cours de suppression (kubectl get ns) ; pour repartir d'un cluster vierge : colima kubernetes reset -p ${COLIMA_PROFILE}"
+log "Suppression du cluster ${CLUSTER_NAME}"
+ax local delete --name "${CLUSTER_NAME}"
 
-log "Suppression du registre local et des images de l'atelier"
-docker rm -f ax-registry >/dev/null 2>&1 || true
-docker images --format '{{.Repository}} {{.ID}}' | awk '$1 ~ /^localhost:5001\// {print $2}' | sort -u \
+log "Suppression des images de l'atelier"
+docker images --format '{{.Repository}} {{.ID}}' | awk -v repo="${AGENT_IMAGE_REPO}" '$1 == repo {print $2}' | sort -u \
   | xargs docker rmi -f >/dev/null 2>&1 || true
 
-# Le disque de la VM ne rend l'espace libéré à macOS qu'après un TRIM.
-log "Restitution de l'espace disque à macOS (fstrim)"
-colima ssh -p "${COLIMA_PROFILE}" -- sudo fstrim /var/lib/docker
+# Le nom kind-registry est une convention partagée par d'autres outils : on ne
+# supprime le registre que s'il ne contient que l'image de l'atelier.
+catalog="$(curl -sf http://localhost:5001/v2/_catalog || true)"
+if [[ "${catalog}" =~ ^\{\"repositories\":\[(\"ax-agent-runner\")?\]\}$ ]]; then
+  log "Suppression du registre local"
+  docker rm -f -v kind-registry >/dev/null
+else
+  warn "le registre kind-registry contient d'autres images : il est conservé (docker rm -f -v kind-registry pour le supprimer)"
+fi
 
 rm -f "${KUBECONFIG}" "${WORKSHOP_ENV}"
 ok "Variante locale nettoyée"
-echo "Restent dans le cluster les ressources globales de Substrate (CRD, ClusterTrustBundles, webhooks)."
-echo "Pour repartir d'un cluster vierge : colima kubernetes reset -p ${COLIMA_PROFILE}"
+echo "Avec Colima, rendez l'espace disque à macOS : colima ssh -- sudo fstrim -a"
+echo "Binaires installés par l'atelier (ax, kubectl-ate, kind...) : ${AX_BIN_DIR}"

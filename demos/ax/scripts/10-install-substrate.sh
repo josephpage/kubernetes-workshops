@@ -1,37 +1,35 @@
 #!/usr/bin/env bash
-# Étape 2 de l'atelier : installe Agent Substrate (le runtime de sandboxes d'AX)
-# puis crée le WorkerPool sur lequel AX placera ses tâches.
+# Étape 1 de l'atelier (clouds) : installe Agent Substrate, le runtime de
+# sandboxes d'AX, puis crée le WorkerPool sur lequel AX placera ses tâches.
 #
-# Substrate ne publie pas d'images : son installeur officiel (cmd/ate-setup) les
-# construit avec ko depuis le tag ${SUBSTRATE_VERSION} et les pousse dans
-# ${IMAGE_REPO}/substrate. Compter 5 à 10 minutes au premier lancement.
+# L'installeur officiel (cmd/ate-setup) est lancé depuis le tag
+# ${SUBSTRATE_VERSION}, avec les images publiées par la release : aucun build.
 source "$(dirname "$0")/lib.sh"
 
-require_cmd go git kubectl kustomize perl
+require_cmd curl go git kubectl perl
 load_workshop_env
+[[ "${AX_CLOUD}" != "local" ]] || die "variante locale : « ax local start » (lancé par local/up.sh) a déjà installé Substrate"
 check_cluster_prereqs
 
-SUBSTRATE_DIR="${WORK_DIR}/substrate"
+SUBSTRATE_DIR="${WORK_DIR}/substrate-${SUBSTRATE_VERSION}"
 clone_at agent-substrate/substrate "${SUBSTRATE_VERSION}" "${SUBSTRATE_DIR}"
 
-# Les composants de l'atelier sont greffés sur l'overlay agentgateway que
-# l'installeur applique. Le clone sert d'une session à l'autre (cloud, local) :
-# on repart de l'overlay d'origine pour ne greffer que les composants de
-# l'environnement courant.
-OVERLAY_DIR="${SUBSTRATE_DIR}/manifests/ate-install/agentgateway"
+# Les composants de l'atelier sont greffés sur l'overlay que l'installeur
+# applique. Le clone sert d'une session à l'autre : on repart de l'overlay
+# d'origine pour ne greffer que ce que demande l'environnement courant.
+OVERLAY=manifests/ate-install/base/kustomization.yaml
 COMPONENTS_DIR="${SUBSTRATE_DIR}/manifests/ate-install/components"
-git -C "${SUBSTRATE_DIR}" checkout --quiet -- manifests/ate-install/agentgateway/kustomization.yaml
+git -C "${SUBSTRATE_DIR}" checkout --quiet -- "${OVERLAY}"
 rm -rf "${COMPONENTS_DIR}"/ax-workshop-*
-add_component() { (cd "${OVERLAY_DIR}" && kustomize edit add component "../components/$1"); }
 
 kubectl create namespace ate-system --dry-run=client -o yaml | kubectl apply -f -
 
 if [[ "${SNAPSHOT_BACKEND}" == "s3" ]]; then
-  # Hors GKE : snapshots S3, pas d'authentification GCP pour tirer les images
+  # Hors GKE : snapshots S3, images des sandboxes tirées anonymement
   # (voir platform/substrate/non-gke).
-  log "Ajout du composant « non-gke » à l'overlay agentgateway de Substrate"
+  log "Ajout du composant « non-gke » à l'overlay de Substrate"
   cp -R "${AX_DEMO_DIR}/platform/substrate/non-gke" "${COMPONENTS_DIR}/ax-workshop-non-gke"
-  add_component ax-workshop-non-gke
+  printf '\ncomponents:\n  - ../components/ax-workshop-non-gke\n' >> "${SUBSTRATE_DIR}/${OVERLAY}"
 
   log "Secret ate-system/ate-snapshot-storage (accès S3 des snapshots)"
   args=(--from-literal=AWS_REGION="${S3_REGION}")
@@ -50,36 +48,29 @@ if [[ "${SNAPSHOT_BACKEND}" == "s3" ]]; then
   fi
 fi
 
-if [[ -n "${ATELET_LOCALHOST_REGISTRY:-}" ]]; then
-  # Variante locale : atelet tire les sandboxes du registre local (voir
-  # platform/substrate/local-registry).
-  log "Ajout du composant « local-registry » (${ATELET_LOCALHOST_REGISTRY})"
-  mkdir -p "${COMPONENTS_DIR}/ax-workshop-local-registry"
-  render "${AX_DEMO_DIR}/platform/substrate/local-registry/kustomization.yaml" \
-    > "${COMPONENTS_DIR}/ax-workshop-local-registry/kustomization.yaml"
-  add_component ax-workshop-local-registry
-fi
+# Compte GCP de transfert des snapshots : fourni par terraform/gcp sur GKE,
+# factice ailleurs (exigé par l'installeur, ignoré par le backend S3).
+export SNAPSHOT_TRANSFER_GSA_NAME="${SNAPSHOT_TRANSFER_GSA_NAME:-inutilise-hors-gke}"
+export SNAPSHOT_TRANSFER_PROJECT_ID="${SNAPSHOT_TRANSFER_PROJECT_ID:-inutilise-hors-gke}"
+export SUBSTRATE_IMAGE_REPO SUBSTRATE_VERSION WORKER_IMAGE
+render "${AX_DEMO_DIR}/platform/substrate/substrate-install.yaml" > "${WORK_DIR}/substrate-install.yaml"
 
-# VERSION fige le label ate.dev/substrate-version posé sur les nœuds (sans lui,
-# l'installeur utiliserait `git describe --dirty` : le clone vient d'être modifié).
-export VERSION="${SUBSTRATE_VERSION}"
-export KO_DOCKER_REPO="${IMAGE_REPO}/substrate"
-ate_setup() { (cd "${SUBSTRATE_DIR}" && go run ./cmd/ate-setup --no-dev-env --atenet-dataplane agentgateway --rollout-timeout 10m "$@"); }
-
-log "Installation du plan de contrôle Substrate (build ko + déploiement)"
-ate_setup deploy ate-system
-
-log "Build de l'image des workers gVisor (ateom-gvisor)"
-WORKER_IMAGE="$(ate_setup publish worker-images | awk '$1 == "ateom-gvisor:" {print $2}')"
-[[ -n "${WORKER_IMAGE}" ]] || die "référence de l'image ateom-gvisor introuvable"
-export WORKER_IMAGE
+# CLUSTER_NAME est exporté par workshop.env ; ate-setup le lirait comme le nom
+# d'un cluster GKE. Il suit ici le contexte courant du kubeconfig de l'atelier.
+KUBECTL_CONTEXT="$(kubectl config current-context)"
+log "Installation du plan de contrôle Substrate ${SUBSTRATE_VERSION}"
+(
+  cd "${SUBSTRATE_DIR}"
+  env -u CLUSTER_NAME KUBECTL_CONTEXT="${KUBECTL_CONTEXT}" \
+    go run ./cmd/ate-setup --no-dev-env --config "${WORK_DIR}/substrate-install.yaml" \
+    deploy ate-system --sandbox-classes=gvisor
+)
 
 log "WorkerPool ax-workers"
 render "${AX_DEMO_DIR}/platform/substrate/workerpool.yaml" | kubectl apply -f -
 kubectl -n ax-workers wait --for=jsonpath='{.status.readyReplicas}'=3 workerpool/ax-workers --timeout=10m
 
-log "Installation du plugin kubectl-ate"
-(cd "${SUBSTRATE_DIR}" && go install ./cmd/kubectl-ate)
+install_kubectl_ate
 
 ok "Agent Substrate ${SUBSTRATE_VERSION} est installé"
 kubectl -n ate-system get pods

@@ -13,7 +13,7 @@ variable "cluster_name" {
 variable "kubernetes_version" {
   type        = string
   default     = "1.37"
-  description = "Version Kubernetes. Agent Substrate exige 1.37+ (en preview sur AKS début octobre 2026 : vérifier avec az aks get-versions)."
+  description = "Version Kubernetes. Agent Substrate exige 1.37+ (GA sur AKS depuis octobre 2026 : vérifier la région avec az aks get-versions)."
 
   validation {
     condition     = can(regex("^1\\.(3[7-9]|[4-9][0-9])", var.kubernetes_version))

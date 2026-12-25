@@ -10,5 +10,5 @@ output "workshop_env_file" {
 
 output "registry_login" {
   value       = "az acr login --name ${azurerm_container_registry.this.name}"
-  description = "Commande d'authentification Docker/ko à Azure Container Registry."
+  description = "Commande d'authentification Docker à Azure Container Registry."
 }

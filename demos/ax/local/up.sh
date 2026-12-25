@@ -1,29 +1,30 @@
 #!/usr/bin/env bash
-# Étape 0 de la variante locale : remplace `tofu apply` par le cluster k3s du
-# profil Colima « kubernetes ». Produit le même demos/ax/workshop.env que les
-# Terraform : les scripts et les exercices de l'atelier restent identiques.
+# Étape 0 de la variante locale : remplace `tofu apply` et les étapes 1 et 2 par
+# l'installeur local officiel d'AX (`ax local start`) : un cluster kind avec Agent
+# Substrate, un stockage S3 (rustfs), un WorkerPool et AX. Produit le même
+# demos/ax/workshop.env que les Terraform : les exercices restent identiques.
 #
 # Le LLM de l'agent est celui du poste (LM Studio, Ollama, llama.cpp...), via
 # son API compatible OpenAI :
 #   LOCAL_LLM_URL=http://127.0.0.1:1234 LOCAL_LLM_MODEL=<modèle> \
 #   LOCAL_LLM_API_KEY=<jeton, si le serveur en exige un> ./local/up.sh
 # Les valeurs sont conservées dans workshop.env : un nouveau lancement (par
-# exemple après un redémarrage de la VM) n'a pas besoin de les repréciser.
+# exemple après un redémarrage de Docker) n'a pas besoin de les repréciser.
 #
-# Ce script ne crée pas la VM (voir « Variante locale » dans le README) :
-#   colima start -p kubernetes
+# Prérequis : un Docker « rootful » démarré (voir « Variante locale » du README).
 source "$(dirname "$0")/../scripts/lib.sh"
 
-require_cmd colima docker kubectl curl openssl
+require_cmd curl docker
 
-COLIMA_PROFILE="${COLIMA_PROFILE:-kubernetes}"
-KUBE_CONTEXT="colima-${COLIMA_PROFILE}"
-REGISTRY_NAME=ax-registry
+CLUSTER=ax-local
+NODE="${CLUSTER}-control-plane"
+# Nom imposé : l'atelet installé par `ax local` lit les images de localhost:*
+# dans le conteneur « kind-registry », port 5000.
+REGISTRY_NAME=kind-registry
 REGISTRY_PORT=5001
 LOCAL_KUBECONFIG="${HOME}/.kube/kubeconfig-ax-local"
 
-colima status -p "${COLIMA_PROFILE}" >/dev/null 2>&1 \
-  || die "profil Colima « ${COLIMA_PROFILE} » arrêté ou absent : colima start -p ${COLIMA_PROFILE} (voir le README)"
+docker info >/dev/null 2>&1 || die "Docker ne répond pas (Colima : colima start, voir le README)"
 
 # Le workshop.env d'une session cloud contient ses propres secrets : on ne
 # l'écrase pas.
@@ -57,85 +58,90 @@ grep -qF "\"${LOCAL_LLM_MODEL}\"" <<<"${models}" \
   || warn "modèle ${LOCAL_LLM_MODEL} absent de ${LOCAL_LLM_URL}/v1/models : vérifiez son identifiant"
 ok "Serveur LLM joignable"
 
-# Depuis la VM Colima (et donc depuis les pods), le Mac s'appelle
-# host.lima.internal : ses ports locaux (127.0.0.1) y sont joignables.
-LLM_API_BASE="$(sed -E 's#^(https?://)(localhost|127\.0\.0\.1|\[::1\])#\1host.lima.internal#' <<<"${LOCAL_LLM_URL}")/v1"
-
-# --- Cluster ----------------------------------------------------------------
-log "Kubeconfig dédié : ${LOCAL_KUBECONFIG}"
-mkdir -p "$(dirname "${LOCAL_KUBECONFIG}")"
-(umask 077 && kubectl config view --raw --minify --flatten --context "${KUBE_CONTEXT}" > "${LOCAL_KUBECONFIG}")
-export KUBECONFIG="${LOCAL_KUBECONFIG}"
-check_cluster_prereqs
-node_version="$(kubectl get nodes -o jsonpath='{.items[0].status.nodeInfo.kubeletVersion}')"
-[[ "${node_version}" == "${K3S_VERSION}" ]] || warn "k3s ${node_version} : l'atelier a été validé avec ${K3S_VERSION}"
-
 # --- Registre local -----------------------------------------------------------
-# Registre sans TLS dans le Docker de la VM. Le port 5001 évite le 5000 de macOS
-# (récepteur AirPlay). Colima le redirige vers localhost:5001 sur le Mac : ko et
-# docker y poussent les images, et le kubelet (Docker de la VM) les tire depuis
-# localhost:5001. Docker et ko acceptent le HTTP pour localhost.
-export DOCKER_CONTEXT="${KUBE_CONTEXT}"
+# Registre sans TLS, réservé au poste (127.0.0.1). Le port 5001 évite le 5000 de
+# macOS (récepteur AirPlay). Docker accepte le HTTP pour localhost.
 if [[ "$(docker inspect -f '{{.State.Running}}' "${REGISTRY_NAME}" 2>/dev/null || true)" != "true" ]]; then
-  log "Registre local ${REGISTRY_NAME} (localhost:${REGISTRY_PORT})"
-  docker rm -f "${REGISTRY_NAME}" >/dev/null 2>&1 || true
-  docker run -d --restart=always --name "${REGISTRY_NAME}" -p "${REGISTRY_PORT}:5000" "${REGISTRY_IMAGE}" >/dev/null
+  if docker inspect "${REGISTRY_NAME}" >/dev/null 2>&1; then
+    docker start "${REGISTRY_NAME}" >/dev/null
+  else
+    log "Registre local ${REGISTRY_NAME} (localhost:${REGISTRY_PORT})"
+    docker run -d --restart=always --name "${REGISTRY_NAME}" \
+      -p "127.0.0.1:${REGISTRY_PORT}:5000" "${REGISTRY_IMAGE}" >/dev/null
+  fi
 fi
 for _ in $(seq 30); do
   curl -sf "http://localhost:${REGISTRY_PORT}/v2/" >/dev/null && break
   sleep 1
 done
-curl -sf "http://localhost:${REGISTRY_PORT}/v2/" >/dev/null || die "registre injoignable sur localhost:${REGISTRY_PORT}"
+curl -sf "http://localhost:${REGISTRY_PORT}/v2/" >/dev/null \
+  || die "registre injoignable sur localhost:${REGISTRY_PORT} (docker logs ${REGISTRY_NAME})"
 ok "Registre prêt"
 
-# atelet tire lui-même l'image des sandboxes depuis son pod, où localhost
-# désigne le pod : il réécrit donc localhost:5001 vers l'adresse du nœud (option
-# --localhost-registry-replacement, voir platform/substrate/local-registry).
-# Le nœud k3s de Colima a une adresse IPv4 et une IPv6 : on garde l'IPv4.
-NODE_IP="$(kubectl get nodes -o jsonpath='{range .items[0].status.addresses[?(@.type=="InternalIP")]}{.address}{"\n"}{end}' \
-  | grep -m1 -E '^[0-9.]+$' || true)"
-[[ -n "${NODE_IP}" ]] || die "adresse du nœud introuvable"
+# --- Cluster, Substrate et AX ---------------------------------------------------
+# Kubeconfig dédié : ~/.kube/config et son contexte courant ne changent pas.
+mkdir -p "$(dirname "${LOCAL_KUBECONFIG}")"
+export KUBECONFIG="${LOCAL_KUBECONFIG}"
+install_ax_cli
+install_kubectl_ate
+log "Cluster local : ax local start (≈ 3 min au premier lancement)"
+ax local start --name "${CLUSTER}" --workers 3
+chmod 600 "${LOCAL_KUBECONFIG}"
+
+# atelet joint le registre par son nom, sur le réseau Docker du cluster.
+if ! docker inspect -f '{{json .NetworkSettings.Networks}}' "${REGISTRY_NAME}" | grep -q '"kind"'; then
+  docker network connect kind "${REGISTRY_NAME}"
+fi
+
+# --- Adresse du LLM vue depuis le cluster ----------------------------------------
+# Docker Desktop, OrbStack et Colima donnent au poste le nom host.docker.internal.
+# Sous Linux, c'est la passerelle du réseau Docker « kind » : le serveur LLM doit
+# alors écouter sur cette adresse (ou sur 0.0.0.0), pas seulement sur 127.0.0.1.
+if [[ -z "${LOCAL_LLM_HOST:-}" ]]; then
+  if [[ "$(uname -s)" == "Darwin" ]]; then
+    LOCAL_LLM_HOST=host.docker.internal
+  else
+    LOCAL_LLM_HOST="$(docker network inspect kind -f '{{range .IPAM.Config}}{{println .Gateway}}{{end}}' | grep -m1 -E '^[0-9.]+$' || true)"
+    [[ -n "${LOCAL_LLM_HOST}" ]] || die "passerelle du réseau Docker « kind » introuvable : précisez LOCAL_LLM_HOST"
+  fi
+fi
+LLM_API_BASE="$(sed -E "s#^(https?://)(localhost|127\.0\.0\.1|\[::1\])#\1${LOCAL_LLM_HOST}#" <<<"${LOCAL_LLM_URL}")/v1"
+docker exec "${NODE}" curl -sf --max-time 10 -o /dev/null ${auth[@]+"${auth[@]}"} "${LLM_API_BASE}/models" \
+  || warn "le cluster ne joint pas le LLM sur ${LLM_API_BASE} : le serveur doit accepter les connexions venant de Docker (sinon, relancez avec LOCAL_LLM_HOST=<adresse du poste>)"
 
 # --- workshop.env -------------------------------------------------------------
-# Les identifiants rustfs sont conservés d'un lancement à l'autre.
-S3_ACCESS_KEY_ID="$(previous S3_ACCESS_KEY_ID || true)"
-S3_SECRET_ACCESS_KEY="$(previous S3_SECRET_ACCESS_KEY || true)"
-S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-$(openssl rand -hex 12)}"
-S3_SECRET_ACCESS_KEY="${S3_SECRET_ACCESS_KEY:-$(openssl rand -hex 24)}"
+case "$(docker version -f '{{.Server.Arch}}')" in
+  arm64) AGENT_IMAGE_PLATFORM=linux/arm64 ;;
+  *) AGENT_IMAGE_PLATFORM=linux/amd64 ;;
+esac
 
 log "Écriture de ${WORKSHOP_ENV}"
 # Les valeurs variables sont échappées (printf %q) : le fichier est sourcé par
 # les scripts et par le shell du participant, et un jeton peut contenir ", $ ou `.
 q() { printf '%q' "$1"; }
-(umask 077 && cat > "${WORKSHOP_ENV}") <<EOF
-# Généré par local/up.sh — NE PAS COMMITER : contient des secrets (rustfs, jeton LLM).
-# Même contrat que terraform/workshop.env.tftpl, plus les variables propres à la
-# variante locale. Usage : source demos/ax/workshop.env
+(umask 077 && cat > "${WORKSHOP_ENV}") <<EOF_ENV
+# Généré par local/up.sh — NE PAS COMMITER : peut contenir un jeton LLM.
+# Même contrat que terraform/workshop.env.tftpl, réduit à ce dont la variante
+# locale a besoin. Usage : source demos/ax/workshop.env
 
 # --- Cluster ---------------------------------------------------------------
 export AX_CLOUD="local"
-export CLUSTER_NAME=$(q "${KUBE_CONTEXT}")
+export CLUSTER_NAME=$(q "${CLUSTER}")
 export KUBECONFIG=$(q "${LOCAL_KUBECONFIG}")
-# Les builds docker doivent viser le Docker de ce profil (registre local).
-export DOCKER_CONTEXT=$(q "${KUBE_CONTEXT}")
+export PATH=$(q "${AX_BIN_DIR}"):"\${PATH}"
+export WORKERS_NAMESPACE="ate-workers"
 
-# --- Images ----------------------------------------------------------------
-export IMAGE_REPO="localhost:${REGISTRY_PORT}"
+# --- Image des sandboxes -----------------------------------------------------
 export AGENT_IMAGE_REPO="localhost:${REGISTRY_PORT}/ax-agent-runner"
-# Nœud arm64 (Mac Apple Silicon) : une seule architecture à construire.
-export AGENT_IMAGE_PLATFORM="linux/arm64"
-export KO_DEFAULTPLATFORMS="linux/arm64"
-export ATELET_LOCALHOST_REGISTRY=$(q "${NODE_IP}:${REGISTRY_PORT}")
+export AGENT_IMAGE_PLATFORM="${AGENT_IMAGE_PLATFORM}"
 
-# --- Snapshots des sandboxes : rustfs dans le cluster -------------------------
-export SNAPSHOT_BACKEND="s3"
-export SNAPSHOT_LOCATION="gs://ax-snapshots/ax"
-export S3_ENDPOINT="http://rustfs.ate-system.svc:9000"
+# --- Snapshots des sandboxes : rustfs installé par ax local -------------------
+# Identifiants de développement fixés par ax local, joignables dans le cluster
+# seulement (utiles pour explorer le bucket à l'exercice 3).
+export SNAPSHOT_LOCATION="gs://ate-snapshots"
 export S3_REGION="us-east-1"
-export S3_FORCE_PATH_STYLE="true"
-export S3_ACCESS_KEY_ID=$(q "${S3_ACCESS_KEY_ID}")
-export S3_SECRET_ACCESS_KEY=$(q "${S3_SECRET_ACCESS_KEY}")
-export S3_IN_CLUSTER="true"
+export S3_ACCESS_KEY_ID="rustfsadmin"
+export S3_SECRET_ACCESS_KEY="rustfsadmin"
 
 # --- LLM : serveur du poste, derrière la passerelle LiteLLM --------------------
 export LOCAL_LLM_URL=$(q "${LOCAL_LLM_URL}")
@@ -150,7 +156,8 @@ export LLM_AWS_REGION=""
 export LLM_VERTEX_PROJECT=""
 export LLM_VERTEX_LOCATION=""
 export LLM_SERVICE_ACCOUNT_ANNOTATION=""
-EOF
+EOF_ENV
 
-ok "Cluster local prêt (nœud ${NODE_IP}, registre localhost:${REGISTRY_PORT}, LLM ${LLM_API_BASE})"
+ok "Environnement local prêt (cluster ${CLUSTER}, registre localhost:${REGISTRY_PORT}, LLM ${LLM_API_BASE})"
+ax local status --name "${CLUSTER}"
 echo "Chargez l'environnement : source workshop.env"

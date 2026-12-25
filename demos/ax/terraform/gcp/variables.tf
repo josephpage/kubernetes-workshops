@@ -24,7 +24,7 @@ variable "cluster_name" {
 variable "kubernetes_version" {
   type        = string
   default     = "1.37"
-  description = "Version minimale du plan de contrôle. Agent Substrate exige 1.37+ (canal RAPID en octobre 2026)."
+  description = "Version minimale du plan de contrôle. Agent Substrate exige 1.37+ (canal REGULAR en décembre 2026)."
 
   validation {
     condition     = can(regex("^1\\.(3[7-9]|[4-9][0-9])", var.kubernetes_version))

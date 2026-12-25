@@ -1,20 +1,22 @@
 # Atelier AX : orchestrer des agents IA sandboxés sur Kubernetes avec google/ax et Agent Substrate
 
-[AX (Agent Executor)](https://github.com/google/ax) est l'orchestrateur open source de Google pour exécuter des agents IA « à l'échelle du milliard de tâches ». On y déclare des `Task`, `Workspace` et `Model` comme des manifests Kubernetes, et AX les exécute dans des sandboxes isolées, suspendables et reprenables. Il s'appuie sur [Agent Substrate](https://github.com/agent-substrate/substrate), un runtime qui multiplexe des milliers d'« acteurs » (sandboxes gVisor) sur un petit nombre de pods Kubernetes préchauffés.
+[AX (Agent Executor)](https://github.com/google/ax) est l'orchestrateur open source de Google pour exécuter des agents IA à grande échelle. On y déclare des `Task`, `Workspace` et `Gateway` comme des manifests Kubernetes, et AX les exécute dans des sandboxes isolées, suspendables et reprenables. Il s'appuie sur [Agent Substrate](https://github.com/agent-substrate/substrate), un runtime qui multiplexe un grand nombre d'« acteurs » (sandboxes gVisor) sur un petit nombre de pods Kubernetes préchauffés.
 
-Dans cet atelier, vous installez la pile complète sur un cluster managé, vous manipulez le cycle de vie des sandboxes (création, `ax ssh`, suspend/resume, densité), vous diagnostiquez un vrai incident d'intégration entre AX et Substrate, puis vous faites corriger un projet Python par un **agent de code (OpenCode)** qui appelle le **LLM du cloud hôte** via une passerelle interne, sans qu'aucune clé ne soit présente dans la sandbox.
+Dans cet atelier, vous installez la pile complète sur un cluster managé, vous manipulez le cycle de vie des sandboxes (création, `ax ssh`, suspend/resume, densité), vous préparez un environnement réutilisable dont le réseau est fermé par défaut, puis vous faites corriger un projet Python par un **agent de code (OpenCode)** qui appelle le **LLM du cloud hôte** via une passerelle interne, sans qu'aucune clé ne soit présente dans la sandbox.
 
 > [!WARNING]
-> AX (v0.3.1) et Agent Substrate (v0.3.0) sont pré-1.0 : leurs APIs changent d'une version mineure à l'autre. L'atelier épingle toutes les versions dans [versions.env](versions.env) et a été validé de bout en bout le 2026-10-02 sur Scaleway Kapsule 1.37.0, ainsi qu'en local sur k3s 1.37.1 (Colima, Mac M1 Pro). Les écarts constatés avec la documentation amont sont signalés dans le déroulé.
+> AX (v0.4.0) est pré-1.0 : son API change d'une version mineure à l'autre. L'atelier épingle toutes les versions dans [versions.env](versions.env).
+>
+> **État de validation.** La version précédente de l'atelier (AX v0.3.1, Agent Substrate v0.3.0) a été validée de bout en bout le 2026-10-02. La version actuelle (AX v0.4.0, Agent Substrate v1.0.1, 2026-12-25) **n'a pas encore été rejouée sur un cluster**. Ont été vérifiés : les manifests (validateurs d'AX et de Substrate), le rendu de l'installation, les Terraform (`tofu validate`), l'image des sandboxes, et l'exercice 5 avec le vrai runner d'AX dans un conteneur et un faux LLM. Les sorties marquées « indicatif » viennent du code et de la documentation d'AX et de Substrate. Rejouez l'atelier avant de l'animer.
 
 ---
 
 ## Résumé
 
 - **Niveau** : avancé.
-- **Durée cible** : 150 minutes (dont environ 25 minutes de provisionnement et de builds, à lancer en début de séance).
+- **Durée cible** : 150 minutes (dont environ 20 minutes de provisionnement et d'installation, à lancer en début de séance).
 - **Public** : consultants OCTO (Cloud, DevOps, plateformes IA) et participants Octo Academy à l'aise avec Kubernetes.
-- **Environnement cible** : un cluster managé Kubernetes **1.37+** par participant ou binôme. **Scaleway Kapsule** par défaut ; variantes GKE, AKS et EKS fournies, ainsi qu'une **variante locale** sur Mac Apple Silicon (Colima + k3s, LLM du poste via LM Studio, Ollama ou équivalent), sans aucun compte cloud.
+- **Environnement cible** : un cluster managé Kubernetes **1.37+** par participant ou binôme. **Scaleway Kapsule** par défaut ; variantes GKE, AKS et EKS fournies, ainsi qu'une **variante locale** (`ax local`, LLM du poste via LM Studio, Ollama ou équivalent), sans aucun compte cloud.
 
 ---
 
@@ -22,44 +24,43 @@ Dans cet atelier, vous installez la pile complète sur un cluster managé, vous 
 
 À la fin de cet atelier, les participants sauront :
 
-- expliquer le découpage entre **AX** (API déclarative `Task`/`Workspace`/`Model`, état dans Redis) et **Agent Substrate** (acteurs, workers, snapshots, routage réseau) ;
+- expliquer le découpage entre **AX** (API déclarative `Task`/`Workspace`/`Gateway`, état dans PostgreSQL) et **Agent Substrate** (acteurs, workers, snapshots, routage réseau) ;
 - installer la pile sur un cluster managé hors GKE, et identifier ce qui, dans l'installation amont, est propre à GKE ;
-- piloter le cycle de vie d'une sandbox avec le CLI `ax` (`apply`, `get`, `describe`, `ssh`, `suspend`, `resume`, `delete`) et l'observer côté Substrate avec `kubectl ate` ;
-- expliquer pourquoi suspendre/reprendre un agent coûte quelques secondes et ce qui survit (le volume `/workspace`) ou non (les processus) ;
-- diagnostiquer une incompatibilité entre deux couches de readiness (AX et Substrate) à partir des journaux ;
-- contrôler la sortie réseau d'une sandbox avec une `EgressPolicy` et garder les identifiants LLM hors des sandboxes grâce à une passerelle.
+- piloter le cycle de vie d'une sandbox avec le CLI `ax` (`apply`, `resume`, `get`, `describe`, `ssh`, `suspend`, `delete`) et l'observer côté Substrate avec `kubectl ate` ;
+- expliquer ce qui survit à un cycle suspend/resume (les fichiers) et ce qui n'y survit pas (les processus) ;
+- préparer un `Workspace` une fois et démarrer des tâches depuis son snapshot ;
+- ouvrir la sortie réseau d'une sandbox au plus juste avec une `Gateway`, et y injecter des identifiants que l'agent ne voit jamais.
 
 ---
 
 ## Concepts manipulés
 
-- **Kubernetes 1.37** : `PodCertificateRequest` et `ClusterTrustBundle` (passés GA en 1.37, indispensables à Substrate), DaemonSet, CRD, NetworkPolicy, kustomize (composants).
-- **AX** : `Task`, `Workspace`, `Model`, atespace, runner (`ax-task-runner`, PID 1 des sandboxes), serveur de métadonnées, `ax ssh`.
-- **Agent Substrate** : acteur, `ActorTemplate`, golden snapshot, `WorkerPool`, worker, `SandboxConfig` (gVisor), atelet, atenet (router d'entrée et passerelle de sortie), `EgressPolicy`.
-- **Sécurité des agents** : isolation gVisor, identité d'acteur (mTLS), contrôle de la sortie réseau, secrets hors sandbox.
-- **Outillage** : OpenTofu, ko, Docker buildx, `ax`, `kubectl ate`, LiteLLM, OpenCode.
+- **Kubernetes 1.37** : `PodCertificateRequest` et `ClusterTrustBundle` (indispensables à Substrate), DaemonSet, CRD, NetworkPolicy, kustomize (composants).
+- **AX** : `Task`, `Workspace`, `Gateway`, atespace, profil, runner (`ax-runner`, PID 1 des sandboxes), lanceur (`ax-launcher`), serveur de métadonnées, `ax ssh`.
+- **Agent Substrate** : acteur, `ActorTemplate`, snapshot et tag, `WorkerPool`, worker, `SandboxConfig` (gVisor), atelet, atenet (router d'entrée et passerelle de sortie), fournisseur d'identifiants.
+- **Sécurité des agents** : isolation gVisor, identité d'acteur (mTLS), sortie réseau refusée par défaut, secrets hors sandbox.
+- **Outillage** : OpenTofu, Docker buildx, `ax`, `kubectl ate`, LiteLLM, OpenCode.
 
 ---
 
 ## Compatibilité des clouds
 
-Agent Substrate exige les APIs `certificates.k8s.io` `PodCertificateRequest` et `ClusterTrustBundle`, servies par défaut à partir de **Kubernetes 1.37**. Situation au 2026-10-02 :
+Agent Substrate exige les APIs `certificates.k8s.io` `PodCertificateRequest` et `ClusterTrustBundle`, servies par défaut à partir de **Kubernetes 1.37**. Situation au 2026-12-25 :
 
-| Cloud | Kubernetes 1.37 | Terraform | Registre | Snapshots | LLM de l'agent | Statut |
+| Cloud | Kubernetes 1.37 | Terraform | Registre (image des sandboxes) | Snapshots | LLM de l'agent | Statut |
 |---|---|---|---|---|---|---|
-| **Scaleway Kapsule** | GA (1.37.0) | [terraform/scaleway](terraform/scaleway) | Container Registry (public) | Object Storage (S3) | Generative APIs (`qwen3-coder-30b-a3b-instruct`) | ✅ validé de bout en bout |
-| **Google GKE** | canal RAPID | [terraform/gcp](terraform/gcp) | Artifact Registry | GCS (backend natif) | Vertex AI (`gemini-3.8-flash`) | ⚠️ `tofu validate` uniquement |
-| **Azure AKS** | preview (GA annoncée en octobre 2026) | [terraform/azure](terraform/azure) | ACR (lecture anonyme) | rustfs dans le cluster | Azure OpenAI (`gpt-5.1`) | ⚠️ `tofu validate` uniquement |
-| **AWS EKS** | non disponible (1.36 max.) | [terraform/aws](terraform/aws) | ECR + ECR Public | S3 (EKS Pod Identity) | Bedrock (`anthropic.claude-opus-5-5`) | ❌ bloqué jusqu'à EKS 1.37 |
-| **Local (Colima + k3s)** | k3s v1.37.1 + API `v1beta1` | [local](local) (scripts, sans Terraform) | registre local (`localhost:5001`) | rustfs dans le cluster | LLM du poste (LM Studio, Ollama...) | ✅ validé de bout en bout (Mac M1 Pro, LM Studio) |
+| **Scaleway Kapsule** | GA | [terraform/scaleway](terraform/scaleway) | Container Registry (public) | Object Storage (S3) | Generative APIs (`qwen3-coder-30b-a3b-instruct`) | ⚠️ à rejouer (validé avec AX v0.3.1) |
+| **Google GKE** | GA, canal REGULAR | [terraform/gcp](terraform/gcp) | Artifact Registry | GCS (backend natif) | Vertex AI (`gemini-3.8-flash`) | ⚠️ `tofu validate` uniquement |
+| **Azure AKS** | GA | [terraform/azure](terraform/azure) | ACR (lecture anonyme) | rustfs dans le cluster | Azure OpenAI (`gpt-5.1`) | ⚠️ `tofu validate` uniquement |
+| **AWS EKS** | GA depuis octobre 2026 | [terraform/aws](terraform/aws) | ECR Public | S3 (EKS Pod Identity) | Bedrock (`anthropic.claude-opus-5-5`) | ⚠️ `tofu validate` uniquement |
+| **Local (`ax local`)** | kind 1.36 préconfiguré par AX | [local](local) (scripts, sans Terraform) | registre local (`localhost:5001`) | rustfs (installé par AX) | LLM du poste (LM Studio, Ollama...) | ⚠️ scripts testés sans cluster |
 
 Pourquoi ces différences :
 
-- **Registre** : atelet (Substrate v0.3.0) tire lui-même l'image des sandboxes et ne sait s'authentifier qu'auprès des registres GCP. Hors GKE, cette image doit donc être **lisible anonymement** (registre Scaleway public, ACR en lecture anonyme, ECR Public).
+- **Registre** : atelet (l'agent de nœud de Substrate) tire lui-même l'image des sandboxes. Sur GKE, il réutilise le plugin d'identifiants du kubelet. Ailleurs, les chemins de ce plugin changent d'un fournisseur à l'autre : pour rester simple, l'atelier place l'image dans un dépôt **lisible anonymement**. Elle ne contient aucun secret.
 - **Snapshots** : l'installation amont écrit dans GCS. Hors GKE, le composant [platform/substrate/non-gke](platform/substrate/non-gke) bascule Substrate sur n'importe quel stockage compatible S3. Azure n'ayant pas d'API S3, un rustfs est déployé dans le cluster.
-- **EKS** n'autorise pas l'activation des APIs bêta : impossible d'utiliser la 1.36. Le Terraform AWS est prêt pour la sortie d'EKS 1.37 (la validation de la variable `kubernetes_version` l'impose).
-- **API `v1beta1`** : même en 1.37, Substrate v0.3.0 lit et écrit les `ClusterTrustBundles` en `certificates.k8s.io/v1beta1`. Kapsule sert cette version ; k3s ne la sert qu'avec l'option `runtime-config` de la variante locale. Sur EKS 1.37, il faudra vérifier qu'elle est servie par défaut, puisqu'on ne peut pas l'activer. Les scripts le contrôlent avant l'installation.
-- **Local** : pas de cloud. Les images sont construites en arm64 et poussées dans un registre du Docker de la VM, et le LLM est celui du Mac (GPU compris), joint depuis le cluster via `host.lima.internal`.
+- **Noyau des nœuds** : Substrate attend Linux 6.8 ou plus (OverlayFS `lowerdir+`). [scripts/10-install-substrate.sh](scripts/10-install-substrate.sh) le signale si ce n'est pas le cas.
+- **EKS** n'autorise pas l'activation des APIs bêta : la 1.36 est donc exclue, et la validation de la variable `kubernetes_version` impose la 1.37.
 
 Chaque Terraform produit le même fichier `demos/ax/workshop.env` (voir [terraform/workshop.env.tftpl](terraform/workshop.env.tftpl)) : les scripts et le reste de l'atelier sont identiques sur les 4 clouds. La variante locale produit ce même fichier avec [local/up.sh](local/up.sh).
 
@@ -73,42 +74,62 @@ flowchart LR
 
     subgraph Cluster ["Cluster Kubernetes 1.37"]
         subgraph AXsys ["ax-system"]
-            Server["ax-server<br/>(API gRPC)"]
-            Redis[("Redis<br/>tâches + événements")]
-            Ctrl["ax-controller"]
+            Server["ax-server<br/>(API gRPC + réconciliation)"]
+            PG[("PostgreSQL<br/>tâches, workspaces, gateways")]
         end
         subgraph ATEsys ["ate-system (Agent Substrate)"]
             API["ate-api-server<br/>+ PostgreSQL"]
             Atelet["atelet<br/>(DaemonSet)"]
             Router["atenet-router<br/>(entrée)"]
-            Egress["atenet-egress<br/>(sortie, EgressPolicy)"]
+            Egress["atenet-egress<br/>(sortie, règles de la Gateway)"]
+            Cred["k8s-credential-provider"]
         end
         subgraph Workers ["ax-workers (WorkerPool)"]
             W1["pod worker gVisor<br/>sandbox A, sandbox B..."]
             W2["pod worker gVisor<br/>sandbox C..."]
         end
-        LLM["llm-gateway<br/>LiteLLM"]
+        subgraph LLMns ["llm-gateway"]
+            LLM["LiteLLM"]
+            Key["Secret<br/>clé d'accès"]
+        end
     end
 
     Store[("Stockage objet<br/>snapshots")]
     Provider["LLM du cloud hôte<br/>Scaleway / Vertex / Azure OpenAI / Bedrock"]
 
-    Dev -->|apply, ssh| Server
-    Server --> Redis --> Ctrl
-    Ctrl -->|ActorTemplate, Actor| API
+    Dev -->|apply, resume| Server
+    Server <--> PG
+    Server -->|ActorTemplate, acteur, politique de sortie| API
     API --> Atelet --> W1 & W2
     Dev -->|ax ssh via tunnel| Router --> W1
     W1 -->|toute sortie TCP| Egress
-    Egress -->|HTTP autorisé par la politique| LLM --> Provider
+    Egress -->|lit la clé| Cred --> Key
+    Egress -->|HTTP autorisé + clé injectée| LLM --> Provider
     Atelet -->|suspend / resume| Store
 ```
 
 Points clés :
 
-- **AX ne crée aucun pod.** `ax-controller` crée un `ActorTemplate` par Task (image + environnement), puis un acteur. Substrate place l'acteur sur un **worker déjà démarré** : c'est ce qui rend la création et la reprise rapides.
-- **Un worker héberge plusieurs sandboxes.** Le `WorkerPool` fixe le nombre de pods et leur capacité ; les acteurs y sont empaquetés.
-- **Toute sortie réseau d'une sandbox passe par `atenet-egress`**, qui authentifie l'acteur (certificat mTLS propre à chaque acteur) et applique son `EgressPolicy`.
-- **Les clés LLM ne quittent pas `llm-gateway`.** La sandbox ne reçoit que l'URL de la passerelle.
+- **AX ne crée aucun pod.** `ax-server` traduit le profil d'une Task (image et limites) en `ActorTemplate`, puis crée un acteur. Substrate place l'acteur sur un **worker déjà démarré** : c'est ce qui rend la création et la reprise rapides.
+- **Un worker héberge plusieurs sandboxes.** Le `WorkerPool` fixe le nombre de pods et leur capacité ; les acteurs y sont empaquetés selon leurs limites.
+- **Une sandbox n'a pas de réseau par défaut.** Toute sortie passe par `atenet-egress`, qui n'autorise que ce que déclare la `Gateway` de la Task. Même le DNS ne répond que pour les hôtes autorisés.
+- **Les clés ne quittent pas le cluster, ni n'entrent dans la sandbox.** La clé du fournisseur reste dans `llm-gateway`. La clé d'accès à LiteLLM est ajoutée aux requêtes par la passerelle de sortie.
+
+### Ce qui change par rapport à AX v0.3.1
+
+| AX v0.3.1 | AX v0.4.0 |
+|---|---|
+| Redis et `ax-controller` | `ax-server` seul, avec PostgreSQL |
+| Images à construire avec ko | Images publiées, déployées par `ax install` |
+| Runner d'AX compilé dans chaque image d'agent | Runner monté par AX dans la sandbox : l'image ne contient que l'agent |
+| `spec.image`, `spec.command`, `spec.workspaces[]` | `spec.profile.image`, `spec.commands`, `spec.workspace` |
+| `spec.resources` ignoré par le placement | `spec.profile.resources.limits` transmis à Substrate |
+| Task démarrée dès `ax apply` | Task créée **suspendue** : `ax resume task <nom>` la démarre |
+| `EgressPolicy` à créer à la main avec `kubectl ate` | Ressource `Gateway`, avec injection d'identifiants |
+| Clonage du Workspace impossible (réseau ouvert trop tard) | Workspace préparé une fois, puis restauré depuis un snapshot |
+| Tasks modifiables | Tasks et Workspaces **immuables** : supprimer et recréer |
+
+Il n'y a pas de migration possible depuis une installation existante : Substrate ne prend pas en charge la mise à niveau d'une version 0.x vers la 1.0. Repartez d'un cluster vierge.
 
 ---
 
@@ -117,15 +138,14 @@ Points clés :
 ### Outils locaux
 
 ```bash
-tofu version          # OpenTofu 1.6+ (ou terraform)
+tofu version               # OpenTofu 1.6+ (ou terraform)
 kubectl version --client   # 1.37+ recommandé
-go version            # Go 1.27+ : builds ko de Substrate et d'AX, CLI ax et kubectl-ate
-docker buildx version # image des sandboxes
-kustomize version     # composant non-gke
-git --version; perl -v | head -2
+go version                 # Go 1.27+ : installeur de Substrate (clouds seulement)
+docker buildx version      # image des sandboxes
+curl --version | head -1; git --version; perl -v | head -2; openssl version
 ```
 
-- `go`, `ko` et le CLI `ax` : `ko` est lancé via `go run` (version épinglée), rien d'autre à installer. Ajoutez le répertoire où `go install` dépose les binaires à votre `PATH` pour `ax` et `kubectl-ate` : `$(go env GOBIN)` s'il est défini (c'est le cas avec mise), `$(go env GOPATH)/bin` sinon.
+- `ax` et `kubectl-ate` sont téléchargés par les scripts depuis les releases GitHub, à la version épinglée, avec vérification de leur somme SHA-256. Ils vont dans `~/.ax/bin`, que `source workshop.env` ajoute au `PATH`.
 - Sur un Mac ARM, l'image des sandboxes (amd64) se construit **sans émulation** : toutes les étapes lourdes du [Dockerfile](images/agent-runner/Dockerfile) tournent sur l'architecture de la machine.
 
 ### Accès cloud
@@ -139,30 +159,25 @@ source terraform/scaleway/.envrc
 
 Variantes : `aws sso login` (ou un profil) pour AWS ; `gcloud auth application-default login` et `export TF_VAR_project_id=...` pour GCP ; `az login` et `export ARM_SUBSCRIPTION_ID=...` pour Azure.
 
-### Variante locale : Colima sur Mac Apple Silicon
+### Variante locale : `ax local`
 
-Aucun accès cloud n'est nécessaire. Il faut un Mac Apple Silicon avec 32 Gio de mémoire et environ 15 Gio d'espace disque libre, [Colima](https://github.com/abiosoft/colima), et un **serveur LLM local** compatible OpenAI (LM Studio, Ollama, llama.cpp...).
+Aucun accès cloud n'est nécessaire. Depuis la v0.4.0, AX fournit son propre environnement local : `ax local start` crée un cluster kind et y installe Substrate, un stockage S3, un WorkerPool et AX. Il faut :
 
-**Cluster** : créez un profil Colima dédié, avec k3s 1.37.
+- un **Docker « rootful »** démarré (Docker Desktop, OrbStack, Colima, ou Docker sous Linux), sur un noyau Linux 6.8 ou plus. AX demande au moins 4 Gio de mémoire ; prévoyez-en 8 pour les exercices de densité et d'agent, et environ 15 Gio de disque ;
+- un **serveur LLM local** compatible OpenAI (LM Studio, Ollama, llama.cpp...), avec la mémoire nécessaire au modèle en plus.
+
+Avec Colima, un profil sans Kubernetes suffit :
 
 ```bash
-colima start -p kubernetes --cpu 6 --memory 16 --disk 40 \
-  --network-address --kubernetes --kubernetes-version v1.37.1+k3s1 \
-  --k3s-arg=--disable=traefik \
-  --k3s-arg=--kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true
+colima start --cpu 4 --memory 8 --disk 60 --vm-type vz --mount-type virtiofs
 ```
 
-- Le profil s'appuie sur la virtualisation d'Apple (`vz`) et les montages `virtiofs`, choisis par défaut par Colima. Le runtime Docker de la VM sert aussi de runtime au kubelet de k3s.
-- k3s doit être en 1.37 : en 1.36, `ClusterTrustBundle` et `PodCertificateRequest` ne sont pas servies sans activer leurs APIs bêta.
-- En 1.37, ces APIs sont servies en `v1`, mais Substrate v0.3.0 écrit encore les `ClusterTrustBundles` en `v1beta1`, que k3s ne sert pas par défaut : d'où l'option `runtime-config`. Sans elle, l'installation reste bloquée sur « Waiting for podcertificate ClusterTrustBundles ». Sur un profil existant, ajoutez l'option dans `kubernetes.k3sArgs` du fichier `~/.colima/kubernetes/colima.yaml`, puis redémarrez le profil (`colima stop -p kubernetes && colima start -p kubernetes`).
-- Tout tourne en arm64 : l'image des sandboxes, les images de Substrate et d'AX, et gVisor.
-
-**LLM** : il tourne sur le Mac, hors de la VM. La VM Colima n'a pas accès au GPU, et un modèle dans le cluster coûterait plusieurs Go de disque. Le modèle doit :
+**LLM** : il tourne sur le poste, hors du cluster, pour profiter du GPU. Le modèle doit :
 
 - **savoir appeler des outils** (OpenCode en dépend) ;
 - être chargé avec un **contexte d'au moins 32 000 tokens** : le prompt système d'OpenCode dépasse les 4 096 à 8 192 tokens que LM Studio et Ollama allouent souvent par défaut. Avec un contexte trop court, l'agent tourne en boucle (il relance les tests sans jamais modifier le code). Sous LM Studio : `lms load <modèle> --context-length 32768`, puis vérifiez la colonne `CONTEXT` de `lms ps`. Sous Ollama : `OLLAMA_CONTEXT_LENGTH=32768 ollama serve`.
 
-Notez l'URL du serveur vue depuis le Mac (`http://127.0.0.1:1234` pour LM Studio, `http://127.0.0.1:11434` pour Ollama), l'identifiant du modèle (`curl <url>/v1/models`) et, si le serveur en exige un, son jeton d'API.
+Notez l'URL du serveur vue depuis le poste (`http://127.0.0.1:1234` pour LM Studio, `http://127.0.0.1:11434` pour Ollama), l'identifiant du modèle (`curl <url>/v1/models`) et, si le serveur en exige un, son jeton d'API.
 
 ---
 
@@ -177,7 +192,7 @@ cd terraform/scaleway   # ou aws, gcp, azure
 tofu init
 tofu apply
 cd ../..
-source workshop.env      # exporte KUBECONFIG, IMAGE_REPO, LLM_*...
+source workshop.env      # exporte KUBECONFIG, AGENT_IMAGE_REPO, LLM_*...
 kubectl get nodes
 ```
 
@@ -189,7 +204,7 @@ scw-ax-workshop-ax-workers-233472a4f35c42569a9   Ready    <none>   4m    v1.37.0
 scw-ax-workshop-ax-workers-d0a7b9e37fc646d8afe   Ready    <none>   4m    v1.37.0
 ```
 
-Authentifiez Docker (et donc ko) auprès du registre de session, avec la commande fournie par le Terraform :
+Authentifiez Docker auprès du registre de session, avec la commande fournie par le Terraform :
 
 ```bash
 eval "$(tofu -chdir=terraform/scaleway output -raw registry_login)"
@@ -210,7 +225,7 @@ podcertificaterequests                    certificates.k8s.io/v1   true         
 
 > Le Terraform crée aussi une **application IAM dédiée** (Object Storage + Generative APIs) : c'est sa clé, et non la vôtre, qui est remise au cluster.
 
-#### Variante locale (≈ 1 min, profil Colima déjà démarré)
+#### Variante locale (≈ 5 min ; remplace les étapes 0 à 2)
 
 Indiquez le serveur LLM du poste (exemple avec LM Studio ; `LOCAL_LLM_API_KEY` est facultatif) :
 
@@ -219,41 +234,40 @@ LOCAL_LLM_URL=http://127.0.0.1:1234 \
 LOCAL_LLM_MODEL=<identifiant-du-modèle> \
 LOCAL_LLM_API_KEY=<jeton-si-requis> \
   ./local/up.sh
-source workshop.env      # exporte KUBECONFIG, DOCKER_CONTEXT, IMAGE_REPO, LLM_*...
-kubectl get nodes
+source workshop.env      # exporte KUBECONFIG, AGENT_IMAGE_REPO, LLM_*...
+ax local status
 ```
 
-```text
-NAME                STATUS   ROLES           AGE   VERSION
-colima-kubernetes   Ready    control-plane   5m    v1.37.1+k3s1
-```
+Le script ([local/up.sh](local/up.sh)) :
 
-Le script ([local/up.sh](local/up.sh)) remplace `tofu apply` :
+1. vérifie que le serveur LLM répond et connaît le modèle ;
+2. démarre un **registre local** sans TLS, réservé au poste (`kind-registry`, sur `localhost:5001`). Ce nom est celui que l'atelet installé par `ax local` interroge à la place de `localhost` ;
+3. installe `ax` et `kubectl-ate`, puis lance `ax local start --workers 3`, avec un kubeconfig dédié (`~/.kube/kubeconfig-ax-local`) : votre contexte courant ne change pas ;
+4. génère `workshop.env`. Le LLM du poste est joint depuis le cluster via `host.docker.internal` (macOS) ou la passerelle du réseau Docker `kind` (Linux ; le serveur LLM doit alors écouter au-delà de `127.0.0.1`). `LOCAL_LLM_HOST` permet d'imposer une autre adresse.
 
-1. il vérifie que le serveur LLM répond et connaît le modèle ;
-2. il écrit un kubeconfig dédié (`~/.kube/kubeconfig-ax-local`) et vérifie les APIs de certificats ;
-3. il démarre un **registre local** sans TLS (`ax-registry`, conteneur du Docker de la VM). Colima le redirige vers `localhost:5001` sur le Mac : ko et Docker y poussent les images, le kubelet les y tire ;
-4. il génère `workshop.env` : snapshots dans un **rustfs** déployé dans le cluster (comme sur Azure), images en arm64 uniquement, LLM du poste joint depuis le cluster via `host.lima.internal`, le nom du Mac vu depuis la VM.
+Les valeurs `LOCAL_LLM_*` sont conservées dans `workshop.env` : relancer `./local/up.sh` (après un redémarrage de Docker, par exemple) ne demande pas de les repréciser.
 
-Les valeurs `LOCAL_LLM_*` sont conservées dans `workshop.env` : relancer `./local/up.sh` (après un redémarrage de la VM, par exemple) ne demande pas de les repréciser. Pas de `docker login` : le registre local est anonyme.
+Substrate et AX sont déjà installés : lisez les étapes 1 et 2 sans lancer leurs scripts, puis passez à l'étape 3.
 
-Un détail mérite l'attention : atelet tire lui-même l'image des sandboxes depuis son pod, où `localhost` désigne le pod et non le nœud. Le composant [platform/substrate/local-registry](platform/substrate/local-registry) lui fait donc réécrire `localhost:5001` vers l'adresse du nœud (option `--localhost-registry-replacement`, celle qu'utilise le cluster kind de développement de Substrate).
-
-### Étape 1 : Installer Agent Substrate (≈ 10 min au premier lancement)
-
-Substrate ne publie pas d'images : son installeur officiel (`cmd/ate-setup`) les construit avec ko depuis le tag épinglé et les pousse dans votre registre.
+### Étape 1 : Installer Agent Substrate (≈ 5 min)
 
 ```bash
 ./scripts/10-install-substrate.sh
 ```
 
-Le script ([scripts/10-install-substrate.sh](scripts/10-install-substrate.sh)) :
+L'installeur officiel (`cmd/ate-setup`) est lancé depuis le tag épinglé, avec les **images publiées** par la release : rien n'est construit. Le script ([scripts/10-install-substrate.sh](scripts/10-install-substrate.sh)) :
 
-1. vérifie la version de Kubernetes et les APIs de certificats ;
-2. greffe le composant kustomize [platform/substrate/non-gke](platform/substrate/non-gke) sur l'overlay `agentgateway` de Substrate (sauf sur GKE) : snapshots S3, pas d'authentification GCP pour tirer les images, pas de `PodMonitoring` (CRD propre à Google Managed Prometheus) ;
+1. vérifie la version de Kubernetes, les APIs de certificats et le noyau des nœuds ;
+2. greffe le composant kustomize [platform/substrate/non-gke](platform/substrate/non-gke) sur l'overlay de Substrate (sauf sur GKE) : snapshots S3, pas de plugin d'identifiants de registre, pas de `PodMonitoring` (CRD propre à Google Managed Prometheus) ;
 3. crée le Secret `ate-snapshot-storage` (accès S3) ;
-4. lance `ate-setup deploy ate-system --atenet-dataplane agentgateway` : CRDs, autorités de certification, contrôleur de certificats de pods, PostgreSQL, API, contrôleur, atelet, router et passerelle de sortie ;
+4. lance `ate-setup deploy ate-system` avec un **document de configuration** versionné, [platform/substrate/substrate-install.yaml](platform/substrate/substrate-install.yaml) ;
 5. crée le `WorkerPool` [ax-workers](platform/substrate/workerpool.yaml) (3 pods gVisor) et installe le plugin `kubectl-ate`.
+
+Lisez le document de configuration. Trois choix comptent pour la suite :
+
+- `dataplane: envoy` et `credentialProvider` : la passerelle de sortie sait filtrer le HTTPS requête par requête et injecter des identifiants (exercice 5) ;
+- `bootstrapOwners` et `ingressAllowedSPIFFEIDs` : les droits d'`ax-server` sur Substrate sont **déclarés**. `ax install` sait aussi les ajouter, mais en modifiant les Deployments : une réinstallation de Substrate les effacerait ;
+- `snapshotLocation` : l'emplacement des snapshots se règle une fois pour tout le cluster.
 
 Observez ce qui a été installé :
 
@@ -264,20 +278,22 @@ kubectl get workerpools -A
 kubectl ate get workers
 ```
 
+Indicatif :
+
 ```text
-NAME                                   POOL         STATE                 ACTORS   CPU   MEMORY   POD                                      AGE
-7e12115e-3aa4-4118-95d6-db2dd78771ad   ax-workers   WORKER_STATE_ACTIVE   0/1000   0/2   0/3Gi    ax-workers/ax-workers-7f8cd69845-885lv   30s
-f0a6809d-0cff-4ae6-983d-c7ae203679b9   ax-workers   WORKER_STATE_ACTIVE   0/1000   0/2   0/3Gi    ax-workers/ax-workers-7f8cd69845-mkd8g   29s
-88306c60-4ae1-450c-ad2d-c42154263e5f   ax-workers   WORKER_STATE_ACTIVE   0/1000   0/2   0/3Gi    ax-workers/ax-workers-7f8cd69845-zt9gp   29s
+NAME                                   POOL         STATE                 ACTORS   CPU(MILLICORES)   MEMORY   POD                                      AGE
+7e12115e-3aa4-4118-95d6-db2dd78771ad   ax-workers   WORKER_STATE_ACTIVE   ...      ...               ...      ax-workers/ax-workers-7f8cd69845-885lv   30s
+...
 ```
 
 À retenir :
 
-- Les **workers** sont des pods ordinaires qui attendent des acteurs. Les acteurs, templates et workers ne sont **pas** des objets Kubernetes : ils vivent dans PostgreSQL et se lisent avec `kubectl ate`. Seuls `WorkerPool` et `SandboxConfig` sont des CRD.
+- Les **workers** sont des pods ordinaires qui attendent des acteurs. Les acteurs, templates et workers ne sont **pas** des objets Kubernetes : ils vivent dans PostgreSQL et se lisent avec `kubectl ate`. `WorkerPool` et `SandboxConfig`, eux, sont des CRD.
 - Chaque composant obtient un certificat via un `PodCertificateRequest` signé par `podcertificate-controller` : c'est la raison du prérequis Kubernetes 1.37.
-- Les journaux de Substrate signalent toutes les minutes l'échec de l'export OpenTelemetry (`name resolver error: produced zero addresses`) : l'installation amont pointe vers le collecteur géré de GKE. Ces avertissements sont sans conséquence ici.
+- `ate-system` refuse par défaut tout trafic entrant (NetworkPolicy) : c'est pourquoi [rustfs.yaml](platform/substrate/rustfs.yaml) ouvre explicitement son port.
+- Les journaux de Substrate signalent régulièrement l'échec de l'export OpenTelemetry : l'installation amont pointe vers le collecteur géré de GKE. Ces avertissements sont sans conséquence ici (l'option `otlpEndpoint` permet d'indiquer le vôtre).
 
-### Étape 2 : Installer AX (≈ 3 min)
+### Étape 2 : Installer AX (≈ 2 min)
 
 ```bash
 ./scripts/20-install-ax.sh
@@ -286,14 +302,14 @@ ax ctx
 ```
 
 ```text
-ax version v1alpha1 (standalone redis engine)
-Active Kubernetes Context: admin@ax-workshop
-AX Tunnel:                 No background tunnel running (will auto-connect on next command)
+ax version v0.4.0 (API v1alpha1)
 ```
 
-Le script construit `ax-server` et `ax-controller` avec ko, les déploie dans `ax-system` avec Redis, et installe le CLI. Une seule adaptation est nécessaire : le manifest amont de `ax-controller` pointe les snapshots vers un bucket GCS de développement de Google, remplacé par le vôtre (`AX_SNAPSHOTS_BUCKET`).
+Le script installe le CLI de la release, puis lance `ax install` : `ax-server` et sa base PostgreSQL sont déployés dans `ax-system`, avec des images épinglées par digest. Une StorageClass par défaut est nécessaire (volume de 10 Gio).
 
 Le CLI `ax` suit votre contexte Kubernetes et ouvre lui-même un tunnel vers `ax-server` : aucun Ingress n'est nécessaire.
+
+> `ax-server` n'a **ni authentification ni autorisation** : quiconque l'atteint peut créer des Tasks. Ne l'exposez pas (voir le débrief).
 
 ### Étape 3 : Construire l'image des sandboxes (≈ 5 min)
 
@@ -301,42 +317,51 @@ Le CLI `ax` suit votre contexte Kubernetes et ouvre lui-même un tunnel vers `ax
 ./scripts/30-build-agent-image.sh
 ```
 
-L'[image](images/agent-runner/Dockerfile) contient le runner d'AX (`/usr/local/bin/ax-task-runner`, PID 1 de chaque sandbox), l'agent OpenCode configuré sur la passerelle LLM ([opencode.json](images/agent-runner/opencode.json)), ripgrep, Python et pytest. ripgrep est embarqué parce qu'OpenCode le télécharge sinon au premier appel de ses outils de recherche, et que l'extraction de l'archive échoue dans gVisor.
+L'[image](images/agent-runner/Dockerfile) contient l'agent OpenCode configuré sur la passerelle LLM ([opencode.json](images/agent-runner/opencode.json)), son [lanceur](images/agent-runner/ax-launcher), ripgrep, Python et pytest. Elle ne contient **rien d'AX** : le runner (PID 1 de chaque sandbox) est monté par AX depuis son propre volume. On peut donc mettre à jour AX sans reconstruire les images d'agents.
 
-> **Les images doivent être épinglées par digest.** Substrate refuse un `ActorTemplate` dont l'image n'est désignée que par un tag (`must be pinned by digest`) : un golden snapshot doit rester reproductible. [scripts/render.sh](scripts/render.sh) résout donc le digest et l'injecte dans les manifests des exercices.
+ripgrep est embarqué parce qu'OpenCode le télécharge sinon au premier appel de ses outils de recherche, et que l'extraction de l'archive échoue dans gVisor.
 
-### Exercice 1 : Première Task (≈ 10 min)
+> **Les images doivent être épinglées par digest.** Substrate refuse une image désignée par un simple tag : un snapshot doit rester reproductible. [scripts/render.sh](scripts/render.sh) résout donc le digest et l'injecte dans les manifests des exercices.
+
+### Exercice 1 : Première Task (≈ 15 min)
+
+Une [Task](tasks/01-hello.yaml) décrit une sandbox : un profil (image et limites), une commande, des variables d'environnement.
 
 ```bash
 ./scripts/render.sh tasks/01-hello.yaml | ax apply -f -
 ax get tasks
+```
+
+Indicatif :
+
+```text
+NAME    ATESPACE   STATE       ACTOR   AGE
+hello   default    Suspended   hello   5s
+```
+
+**Une Task est créée suspendue.** Rien ne s'exécute tant qu'elle n'est pas reprise :
+
+```bash
+ax resume task hello
 ax describe task hello
 ```
 
-```text
-NAME    ATESPACE   PHASE     ACTOR   WORKER-IP     AGE
-hello   default    Running   hello   100.64.0.86   13s
-
-Conditions:
-  TYPE            STATUS  REASON         MESSAGE
-  WorkspaceReady  True    SetupComplete  Workspace setup completed at 100.64.0.86
-  Ready           True    TaskRunning    Task is running and its workspace is ready
-```
-
-Entrez dans la sandbox (la Task déclare `debug: true`, qui active les « guest services ») :
+La section `Conditions` doit afficher `WorkspaceReady` et `Ready` à `True`. Entrez dans la sandbox (la Task déclare `debug: true`, qui active les « guest services ») :
 
 ```bash
 ax ssh hello -- cat /workspace/hello.txt
 ax ssh hello -- ps -o pid,comm
-ax ssh hello -- sh -c 'curl -s "$AX_METADATA_URL/metadata/v1alpha1/ax/task" | head -8'
+ax ssh hello -- sh -c 'curl -s http://127.0.0.1:8099/metadata/v1alpha1/ax/task | head -8'
 ```
 
+Indicatif :
+
 ```text
-Linux actor 4.19.0-gvisor #1 SMP Sun Jan 10 15:06:54 PST 2016 x86_64 GNU/Linux
+Linux ... 4.19.0-gvisor ... x86_64 GNU/Linux
 GREETING=Bonjour depuis une sandbox AX
-  PID COMMAND
-    1 ax-task-runner
-   13 sh
+    PID COMMAND
+      1 ax-runner
+     18 sh
 ```
 
 Puis regardez la même chose côté Substrate :
@@ -344,76 +369,77 @@ Puis regardez la même chose côté Substrate :
 ```bash
 kubectl ate get actors -a default
 kubectl ate get actor-templates -a default
-kubectl get pods -n ax-workers
+kubectl get pods -A -l ate.dev/worker-pool
 ```
 
 À observer :
 
-- le noyau `4.19.0-gvisor` : la commande s'exécute dans **gVisor**, un noyau applicatif qui intercepte les appels système, et non directement sur le noyau du nœud (`aarch64` au lieu de `x86_64` dans la variante locale) ;
-- `ax-task-runner` en PID 1 : il prépare les Workspaces, sert les métadonnées sur le port 80, lance `spec.command` et **reste vivant après la fin de la commande** ;
-- un `ActorTemplate` `hello-tmpl-<hash>` a été créé pour la Task, puis un acteur `hello` placé sur un worker existant : **aucun nouveau pod**.
+- le noyau `gvisor` : la commande s'exécute dans **gVisor**, un noyau applicatif qui intercepte les appels système, et non directement sur le noyau du nœud ;
+- `ax-runner` en PID 1 : il prépare le Workspace, sert les métadonnées en local, lance la commande et **reste vivant après sa fin** ;
+- un `ActorTemplate` `ax-<empreinte>`, dérivé du profil et partagé par toutes les Tasks de même profil, puis un acteur `hello` placé sur un worker existant : **aucun nouveau pod**.
 
-### Exercice 2 : Workspace et incident d'intégration (≈ 20 min)
+Essayez enfin de modifier la Task (par exemple la valeur de `GREETING`) et de l'appliquer à nouveau : AX refuse, car une Task est **immuable**. Il faut la supprimer et la recréer.
 
-Un `Workspace` décrit l'environnement de départ d'un agent : dépôts Git à cloner, serveurs MCP, skills. Déclarez-en un qui clone `chalk` et liez-le à une Task :
+### Exercice 2 : Workspace, snapshot et réseau fermé (≈ 25 min)
+
+Un `Workspace` décrit l'environnement de départ d'un agent : dépôts Git, commandes d'installation, serveurs MCP. AX le prépare **une seule fois**, dans une sandbox temporaire, puis en garde un snapshot. [Déclarez-en un](tasks/02-workspace-no-gateway.yaml) qui clone `chalk` :
 
 ```bash
-./scripts/render.sh tasks/02-workspace.yaml | ax apply -f -
+./scripts/render.sh tasks/02-workspace-no-gateway.yaml | ax apply -f -
 ax get workspaces
-ax describe task explorer
+ax describe workspace chalk
 ```
 
-La Task est `Running` et `WorkspaceReady=True`. Vérifiez pourtant le contenu :
+`ax apply` ne rend la main qu'une fois la préparation terminée, et elle **échoue**. Dans la description, la phase est `Failed` et `Last Error` contient :
+
+```text
+cloning https://github.com/chalk/chalk.git (ref main): git fetch: exit status 128
+```
+
+Menez l'enquête depuis la sandbox `hello`, qui n'a pas non plus de Gateway :
 
 ```bash
-ax ssh explorer -- sh -c 'ls -a /workspace/chalk; cat /workspace/explorer.txt'
-ax ssh explorer -- cat /ax/git-error.log
+ax ssh hello -- curl -sS -m 10 https://github.com
 ```
 
 ```text
-.  ..  .git
-fatal: your current branch 'master' does not have any commits yet
----
-error: git fetch: exit status 128
-fatal: unable to access 'https://github.com/chalk/chalk.git/': gnutls_handshake() failed: The TLS connection was non-properly terminated.
+curl: (6) Could not resolve host: github.com
 ```
 
-**Le dépôt est vide.** Menez l'enquête :
+Le nom ne se résout même pas : **sans `Gateway`, une sandbox n'a aucun accès au réseau**. Et comme la préparation est une sandbox comme une autre, elle a besoin de sa propre Gateway.
 
-1. La sortie fonctionne-t-elle *maintenant* ?
+La [version corrigée](tasks/02-workspace.yaml) ajoute une `Gateway` limitée à `github.com`, la référence dans `spec.setup.gateway` du Workspace, et déclare une Task `explorer`. Un Workspace étant immuable, supprimez d'abord celui qui a échoué :
 
-   ```bash
-   ax ssh explorer -- curl -s -o /dev/null -w '%{http_code}\n' https://github.com
-   ```
+```bash
+ax delete workspace chalk
+./scripts/render.sh tasks/02-workspace.yaml | ax apply -f -
+ax describe workspace chalk
+kubectl ate get tags -a default
+ax resume task explorer
+ax describe task explorer
+ax ssh explorer -- sh -c 'ls /workspace/chalk; cat /workspace/explorer.txt'
+```
 
-   → `200`. Le réseau n'est donc pas en cause en général, seulement au démarrage.
+À observer :
 
-2. Les journaux d'une sandbox sont dans son pod worker. Retrouvez le moment du clonage :
+- le Workspace passe en `Ready`, avec les conditions `SetupComplete` et `SnapshotReady` ;
+- la Task affiche `Workspace seeded from snapshot tag ...` : elle n'a **pas recloné** le dépôt, elle est partie du snapshot. Dix Tasks liées à ce Workspace le partageraient. Cela suppose que la Task ait le même profil que le Workspace (ici elle en hérite) ; sinon, la préparation est rejouée ;
+- la Gateway du Workspace ne profite qu'à la préparation. La Task, elle, n'a toujours pas de réseau :
 
-   ```bash
-   WORKER=$(kubectl ate get actors -a default | awk '$2=="explorer" {print $5}')
-   kubectl -n ax-workers logs "${WORKER#*/}" | grep '"ate.actor.name":"explorer"' | grep -oE 'msg=\\"[^\\]+\\"[^"]{0,80}'
-   ```
+  ```bash
+  ax ssh explorer -- curl -sS -m 10 https://github.com     # Could not resolve host
+  ```
 
-   ```text
-   msg=\"executing workspace maiden run setup\" path=/workspace
-   msg=\"initializing and fetching git repo\" repo=https://github.com/chalk/chalk.git branch=main dir=/workspace/chalk depth=
-   msg=\"git operation failed, will retry\" attempt=1 max=5 error=\
-   ...
-   ```
+> **Bonne pratique** : donnez le réseau large à la préparation, contrôlée par vous, et le strict minimum à la Task, où un agent exécute du code non maîtrisé.
 
-3. L'explication se trouve dans le code de Substrate ([cmd/ateom-gvisor/main.go](https://github.com/agent-substrate/substrate/blob/v0.3.0/cmd/ateom-gvisor/main.go), `RunWorkload`). Substrate attend que la sonde de démarrage de la sandbox réponde 200, et **n'active la sortie réseau de l'acteur qu'ensuite**. Or la sonde configurée par AX est `/readyz`, qui répond `503` tant que les Workspaces ne sont pas prêts. Le clonage a donc lieu avant l'ouverture du réseau : il échoue 5 fois, le runner abandonne, `/readyz` passe à 200, le réseau s'ouvre... trop tard.
-
-C'est un défaut connu d'AX v0.3.1 : [google/ax#427](https://github.com/google/ax/issues/427) (le clonage a aussi lieu pendant le boot « golden »), [#347](https://github.com/google/ax/issues/347) (`WorkspaceReady=True` malgré l'échec) et [#375](https://github.com/google/ax/issues/375) (même blocage pour les Workspaces décrits par un `goal`).
-
-**Contournement retenu pour la suite** : cloner dans `spec.command`, qui ne démarre qu'une fois la sandbox prête (exercice 5).
+> Dans une session `ax ssh`, vous êtes `root`, alors que les commandes de la Task tournent sous l'UID 1000. `git` refuse donc d'opérer sur `/workspace/chalk` depuis `ax ssh` (`dubious ownership`) : c'est pourquoi `git log` est lancé par la Task.
 
 ### Exercice 3 : Suspend et resume (≈ 15 min)
 
-Écrivez un fichier et lancez un processus dans la sandbox `hello`, puis suspendez-la :
+Écrivez deux fichiers, l'un dans `/workspace`, l'autre ailleurs, lancez un processus, puis suspendez la sandbox :
 
 ```bash
-ax ssh hello -- sh -c 'date > /workspace/memo.txt; nohup sleep 1000 >/dev/null 2>&1 &'
+ax ssh hello -- sh -c 'date > /workspace/memo.txt; echo trace > /opt/trace.txt; nohup sleep 1000 >/dev/null 2>&1 &'
 ax ssh hello -- ps -o pid,comm
 ax suspend task hello
 ax get tasks
@@ -421,12 +447,7 @@ kubectl ate get actors -a default
 kubectl ate get workers
 ```
 
-```text
-NAME    ATESPACE   PHASE       ACTOR   WORKER-IP   AGE
-hello   default    Suspended   hello   <none>      15m
-```
-
-L'acteur est `ACTOR_STATE_SUSPENDED`, sans worker. Son état est parti dans le stockage objet (`ax/atespaces/<atespace>/actors/<uid>/snapshots/...`) : par exemple, avec la CLI AWS sur Scaleway :
+L'acteur est `ACTOR_STATE_SUSPENDED`, sans worker. Son état est dans le stockage objet. Pour le voir avec la CLI AWS sur Scaleway :
 
 ```bash
 AWS_ACCESS_KEY_ID=$S3_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY=$S3_SECRET_ACCESS_KEY \
@@ -446,104 +467,71 @@ Reprenez la Task et comparez :
 
 ```bash
 ax resume task hello
-ax ssh hello -- sh -c 'cat /workspace/memo.txt; ps -o pid,comm'
+ax ssh hello -- sh -c 'cat /workspace/memo.txt /opt/trace.txt; ps -o pid,comm; cat /workspace/demarrages.txt'
 ```
 
 À observer :
 
-- suspend et resume prennent **environ 3 secondes** ;
-- `/workspace/memo.txt` a survécu, le `sleep` non : AX configure des snapshots de type `DATA` (le volume durable `/workspace` seulement) ;
-- le bucket contient aussi des snapshots sous `ate-golden/tags/...`, plus volumineux (`pages.img`, `checkpoint.img`) : ce sont les **golden snapshots**, images mémoire complètes prises une fois par `ActorTemplate` pour démarrer vite toutes ses sandboxes.
+- les **deux fichiers** ont survécu : le snapshot couvre tout le système de fichiers de la sandbox, `/workspace` compris ;
+- le `sleep` a disparu : la mémoire et les processus ne sont pas conservés ;
+- `demarrages.txt` compte **deux lignes** : la commande d'une Task est **relancée à chaque reprise**. Elle doit donc être idempotente. Le lanceur d'un agent (exercice 5) se comporte autrement : une fois son objectif atteint, il n'est pas relancé.
 
 ### Exercice 4 : Densité (≈ 10 min)
 
+[Quatre Tasks](tasks/03-density.yaml) de même profil (250m, 256 Mi) :
+
 ```bash
 ./scripts/render.sh tasks/03-density.yaml | ax apply -f -
+for i in 1 2 3 4; do ax resume task density-$i; done
 ax get tasks
 kubectl ate get workers
 kubectl ate top workers
-kubectl get pods -n ax-workers
+kubectl get pods -A -l ate.dev/worker-pool
 ```
 
-```text
-NAME                          POOL         CLASS    STATUS             CPU(CORES)   MEMORY(bytes)
-ax-workers-7f8cd69845-885lv   ax-workers   gvisor   ASSIGNED(4/1000)   2m           189Mi
-ax-workers-7f8cd69845-mkd8g   ax-workers   gvisor   ASSIGNED(1/1000)   15m          33Mi
-ax-workers-7f8cd69845-zt9gp   ax-workers   gvisor   ASSIGNED(3/1000)   42m          101Mi
-```
+Six sandboxes tournent sur **trois pods**. Les agents passent l'essentiel de leur temps à attendre (un LLM, un humain, un outil) : Substrate les empaquette sur des workers chauds et permet de les suspendre quand ils sont inactifs, au lieu d'immobiliser un pod par agent.
 
-Huit sandboxes tournent sur **trois pods**. Les agents passent l'essentiel de leur temps à attendre (un LLM, un humain, un outil) : Substrate les empaquette sur des workers chauds et les suspend quand ils sont inactifs, au lieu d'immobiliser un pod par agent.
-
-Remarquez les colonnes `CPU 0/2` et `MEMORY 0/3Gi` de `kubectl ate get workers` : en v0.3.1, AX ne transmet pas `spec.resources` de la Task à l'`ActorTemplate`. Les limites déclarées dans les Tasks ne sont donc pas prises en compte par le placement.
+Regardez les colonnes `CPU` et `MEMORY` de `kubectl ate get workers` : les limites du profil sont déduites de la capacité du worker (2 CPU et 3 Gio dans [workerpool.yaml](platform/substrate/workerpool.yaml)). Quand plus aucun worker n'a la place demandée, la reprise échoue : il faut suspendre une Task ou agrandir le pool. Dans la variante locale, les workers créés par `ax local` n'ont pas de limite, et le placement n'est donc jamais bloqué.
 
 ```bash
-for t in density-1 density-2 density-3 density-4; do ax delete task $t; done
+for i in 1 2 3 4; do ax delete task density-$i; done
 ```
 
-### Exercice 5 : Un agent de code, le LLM du cloud et la sortie réseau (≈ 25 min)
+### Exercice 5 : Un agent de code, sans clé et presque sans réseau (≈ 25 min)
 
 Déployez la passerelle LLM, configurée pour le fournisseur du cloud hôte ([platform/llm-gateway](platform/llm-gateway)) :
 
 ```bash
 ./scripts/40-install-llm-gateway.sh
 kubectl -n llm-gateway exec deploy/litellm -- python -c "
-import json,urllib.request
-req=urllib.request.Request('http://localhost:4000/v1/chat/completions', headers={'Content-Type':'application/json'},
+import json,os,urllib.request
+req=urllib.request.Request('http://localhost:4000/v1/chat/completions',
+  headers={'Content-Type':'application/json','Authorization':'Bearer '+os.environ['LITELLM_MASTER_KEY']},
   data=json.dumps({'model':'workshop-model','messages':[{'role':'user','content':'Réponds juste : bonjour'}]}).encode())
 print(json.load(urllib.request.urlopen(req))['choices'][0]['message']['content'])"
 ```
 
-```text
-Bonjour !
-```
+Le script génère une **clé d'accès à la passerelle**, dans le Secret `llm-gateway-access`, et autorise le fournisseur d'identifiants de Substrate à la lire pour l'atespace `default` ([credential-namespace-policy.yaml](platform/substrate/credential-namespace-policy.yaml)). Deux verrous s'ajoutent : le namespace doit être listé, et le Secret doit porter le label `ax.io/credential=true`.
 
-Lancez l'agent ([tasks/04-agent.yaml](tasks/04-agent.yaml)) : il attend la passerelle, clone le [kata](kata) (un module Python avec 5 tests en échec), puis lance OpenCode.
+Lisez [tasks/04-agent.yaml](tasks/04-agent.yaml), puis lancez l'agent :
 
 ```bash
 ./scripts/render.sh tasks/04-agent.yaml | ax apply -f -
-ax ssh agent-kata -- cat /workspace/agent.log
-```
-
-```text
-[10:44:15] attente de la passerelle LLM (EgressPolicy de l'acteur)...
-```
-
-L'agent est bloqué. Depuis la sandbox :
-
-```bash
-ax ssh agent-kata -- curl -s http://litellm.llm-gateway.svc.cluster.local:4000/v1/models
-```
-
-```text
-actor egress policy denied: code: 'Some requested entity was not found', message: "EgressPolicy for actor default/agent-kata not found"
-```
-
-Toute sortie d'une sandbox traverse `atenet-egress`, qui refuse le HTTP en clair aux acteurs sans `EgressPolicy`. AX v0.3.1 n'en crée pas : déclarez celle de l'agent ([platform/egress/agent-policy.yaml](platform/egress/agent-policy.yaml)) :
-
-```bash
-kubectl ate create egress-policy agent-kata -a default -f platform/egress/agent-policy.yaml
-kubectl ate get egress-policy agent-kata -a default -o yaml
-```
-
-La politique appartient à l'acteur : supprimer la Task la supprime aussi. Si vous recréez `agent-kata`, recréez sa politique.
-
-En moins de 15 secondes (la passerelle garde un refus en cache 10 s), l'agent démarre :
-
-```bash
+ax resume task agent-kata
 ax ssh agent-kata -- tail -f /workspace/agent.log    # Ctrl+C pour sortir
 ```
 
+Le Workspace `kata` clone le [kata](kata) (un module Python avec 5 tests en échec). La Task a un `goal` et pas de commande : le runner lance alors `/usr/local/bin/ax-launcher`, le [lanceur](images/agent-runner/ax-launcher) de l'image, qui lit l'objectif et sa configuration dans des fichiers fournis par AX.
+
+Extrait indicatif :
+
 ```text
-[10:44:28] tests avant l'agent
+[10:44:28] vérification avant l'agent
 .FFFFF                                                                   [100%]
+5 failed, 1 passed in 0.02s
 [10:44:30] lancement de l'agent
 ...
--    return a // b
-+    if b == 0:
-+        raise ValueError("Division par zéro")
-+    return a / b
-...
-[10:44:47] tests après l'agent
+[10:44:47] vérification après l'agent
 ......                                                                   [100%]
 6 passed in 0.01s
 [10:44:47] code de sortie : 0
@@ -552,17 +540,31 @@ ax ssh agent-kata -- tail -f /workspace/agent.log    # Ctrl+C pour sortir
 Vérifiez la promesse de sécurité :
 
 ```bash
-ax ssh agent-kata -- sh -c 'env | grep -iE "key|token|secret|llm"'     # seulement LLM_GATEWAY_URL (GPG_KEY vient de l'image Python)
-kubectl -n llm-gateway logs deploy/litellm | grep 'POST /v1/chat/completions' | tail -3
-kubectl -n ate-system logs deploy/atenet-egress | grep 'request gateway' | grep -oE 'tls.sni=[^ ]+|http.host=[^ ]+' | sort | uniq -c
+# Aucune clé dans la sandbox (GPG_KEY est une empreinte publique de l'image Python)
+ax ssh agent-kata -- sh -c 'env | grep -iE "key|token|secret|llm"'
+ax ssh agent-kata -- cat /etc/opencode/opencode.json
+
+# La passerelle LLM refuse une requête sans en-tête, et accepte... une fausse clé
+URL=http://litellm.llm-gateway.svc.cluster.local:4000/v1/models
+ax ssh agent-kata -- curl -s -o /dev/null -w '%{http_code}\n' $URL
+ax ssh agent-kata -- curl -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer nimporte-quoi' $URL
+
+# Tout le reste est fermé
+ax ssh agent-kata -- curl -sS -m 10 https://github.com
+ax ssh agent-kata -- curl -sS -m 10 https://example.com
+
+# Les règles effectives, côté Substrate
+kubectl ate get egress-policy agent-kata -a default -o yaml
 ```
 
 À observer :
 
-- la sandbox n'a **aucune clé** : la passerelle détient l'identifiant du fournisseur (clé IAM dédiée sur Scaleway, identité de workload sur GKE et EKS) ;
-- les requêtes reçues par LiteLLM viennent de l'adresse de `atenet-egress`, pas de la sandbox ;
-- OpenCode contacte `registry.npmjs.org` (il télécharge son adaptateur de fournisseur au premier lancement) et `models.opencode.ai` : la politique les autorise explicitement ;
-- sur notre installation (dataplane agentgateway, Substrate v0.3.0), le **TLS sortant n'est filtré que par adresse** : `https://example.com` reste joignable alors qu'il n'est dans aucune règle. Seul le HTTP en clair est contrôlé requête par requête. Voir le débrief.
+- la fausse clé fonctionne (`200`) parce que `atenet-egress` **remplace** l'en-tête `Authorization` par la vraie valeur, lue dans le Secret. Il ne l'ajoute pas s'il est absent : la première requête est donc refusée par LiteLLM ;
+- l'agent peut *utiliser* la passerelle LLM, mais ne peut pas en *voler* la clé ;
+- `github.com`, accessible pendant la préparation, ne l'est plus pour l'agent. `registry.npmjs.org` et `models.opencode.ai` le sont, car OpenCode y charge son adaptateur de fournisseur et son catalogue de modèles ;
+- le HTTPS est filtré **requête par requête** : la passerelle termine le TLS avec une autorité interne au cluster, à laquelle le runner fait confiance dans la sandbox (`SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`...).
+
+> La règle LiteLLM est en HTTP : la clé injectée circule **en clair** entre `atenet-egress` et LiteLLM, à l'intérieur du cluster. C'est acceptable pour un atelier. En production, servez LiteLLM en HTTPS et utilisez une règle `https`.
 
 ---
 
@@ -570,6 +572,7 @@ kubectl -n ate-system logs deploy/atenet-egress | grep 'request gateway' | grep 
 
 ```bash
 kubectl -n ate-system get pods                 # tous Running
+kubectl -n ax-system get pods                  # ax-server et ax-postgres Running
 kubectl ate get workers                        # 3 workers WORKER_STATE_ACTIVE
 ax get tasks                                   # hello, explorer, agent-kata en Running
 ax ssh agent-kata -- tail -3 /workspace/agent.log
@@ -577,40 +580,46 @@ ax ssh agent-kata -- tail -3 /workspace/agent.log
 
 Critères de réussite :
 
-- `kubectl api-resources --api-group=certificates.k8s.io` liste `clustertrustbundles` et `podcertificaterequests` en `v1` ;
-- la Task `hello` a survécu à un cycle suspend/resume avec son fichier `/workspace/memo.txt` ;
-- l'exercice 2 est expliqué : dépôt vide, `/ax/git-error.log`, ordre « sonde de démarrage puis réseau » ;
-- `agent-kata` termine avec `6 passed` et `code de sortie : 0`, sans clé de fournisseur dans son environnement ;
-- l'acteur `agent-kata` a une `EgressPolicy` (`kubectl ate get egress-policy agent-kata -a default`).
+- la Task `hello` a retrouvé `/workspace/memo.txt` et `/opt/trace.txt` après un cycle suspend/resume, et `demarrages.txt` compte une ligne par démarrage ;
+- l'échec du premier Workspace est expliqué : pas de Gateway, donc pas de réseau ;
+- `explorer` est partie du snapshot du Workspace, sans accès à GitHub ;
+- `agent-kata` termine avec `6 passed` et `code de sortie : 0`, sans clé dans son environnement ni accès à `example.com`.
 
 ---
 
 ## Questions de débrief
 
-- Pourquoi AX garde-t-il ses tâches dans Redis plutôt que dans des CRD ? Que gagne-t-on, que perd-on (RBAC, `kubectl get`, GitOps) ?
-- Qu'est-ce qui rend la reprise d'un agent si rapide ? Qu'est-ce qui serait perdu si AX utilisait des snapshots `FULL` plutôt que `DATA`, et l'inverse ?
+- Pourquoi AX garde-t-il ses tâches dans PostgreSQL plutôt que dans des CRD ? Que gagne-t-on, que perd-on (RBAC, `kubectl get`, GitOps) ?
+- Pourquoi rendre les Tasks et les Workspaces immuables ? Qu'est-ce que cela change pour un usage GitOps ?
+- Le snapshot d'une Task conserve les fichiers mais pas les processus. Comment écrire un agent qui reprend correctement son travail ?
 - Pourquoi Substrate exige-t-il des images épinglées par digest ?
-- L'incident de l'exercice 2 vient de deux couches qui ont chacune leur notion de « prêt ». Comment le corriger proprement, et de quel côté (AX ou Substrate) ?
-- La sandbox ne détient aucune clé, mais elle peut appeler la passerelle autant qu'elle veut. Quels contrôles ajouter en production (quotas par acteur, clés virtuelles LiteLLM, injection d'identifiants par la passerelle de sortie) ?
-- Le TLS sortant n'est filtré que par adresse dans cette configuration. Quel risque d'exfiltration cela laisse-t-il, et quelles options offre Substrate (dataplane Envoy, mode MITM `sdsmint`) ?
-- AX v0.3.1 n'a ni authentification ni autorisation sur `ax-server` ([google/ax#376](https://github.com/google/ax/issues/376)). Qui peut créer des Tasks sur votre cluster ? Que faudrait-il avant un usage multi-équipes ?
-- Pourquoi désactiver la mise à jour automatique des nœuds et éviter les instances Spot pour les workers ?
+- La sandbox ne détient aucune clé, mais elle peut appeler le LLM autant qu'elle veut. Quels contrôles ajouter en production (budgets et clés virtuelles LiteLLM, une clé par équipe) ?
+- `registry.npmjs.org` est autorisé : quel risque d'exfiltration reste-t-il ? Comment s'en passer (adaptateur embarqué dans l'image, miroir interne) ?
+- Dans cette installation, le fournisseur d'identifiants peut lire les Secrets de tout le cluster et applique lui-même la politique de namespaces. Que faudrait-il restreindre en production ?
+- `ax-server` n'a ni authentification ni autorisation, les atespaces ne sont pas une frontière d'isolation entre équipes, et `debug: true` permet d'exécuter n'importe quoi dans une sandbox ([SECURITY.md](https://github.com/google/ax/blob/v0.4.0/SECURITY.md)). Que faudrait-il avant un usage multi-équipes ?
 
 ---
 
 ## Nettoyage
 
-Supprimez les ressources AX et Substrate de l'atelier, puis l'infrastructure :
+Supprimez les Tasks, puis les Workspaces, puis les Gateways : AX refuse de supprimer un Workspace ou une Gateway encore utilisés.
 
 ```bash
 for t in hello explorer agent-kata; do ax delete task "$t"; done
-ax delete workspace chalk
+for w in chalk kata; do ax delete workspace "$w"; done
+for g in github kata-setup agent-kata; do ax delete gateway "$g"; done
+```
 
+Puis supprimez l'infrastructure :
+
+```bash
 cd terraform/scaleway   # ou aws, gcp, azure
 tofu destroy
 ```
 
-`tofu destroy` supprime le cluster (et ses volumes), le registre, le bucket de snapshots (avec son contenu), l'application IAM et sa clé, ainsi que les fichiers locaux générés (`~/.kube/kubeconfig-ax-workshop`, `demos/ax/workshop.env`).
+`tofu destroy` supprime le cluster, le registre, le bucket de snapshots (avec son contenu), l'application IAM et sa clé, ainsi que les fichiers locaux générés (`~/.kube/kubeconfig-ax-workshop`, `demos/ax/workshop.env`).
+
+> Les bases PostgreSQL d'AX et de Substrate utilisent des volumes persistants : vérifiez dans la console du fournisseur qu'aucun disque ne subsiste après la destruction du cluster.
 
 **Variante locale** : remplacez `tofu destroy` par
 
@@ -618,20 +627,20 @@ tofu destroy
 ./local/down.sh
 ```
 
-Le script ([local/down.sh](local/down.sh)) supprime les namespaces de l'atelier (dont le volume de rustfs), le registre local et ses images, `~/.kube/kubeconfig-ax-local` et `workshop.env`. Il rend ensuite à macOS l'espace libéré dans la VM (`fstrim`) : sans cela, le disque virtuel ne rétrécit pas. La VM et le cluster restent disponibles pour d'autres ateliers. Les CRD et objets globaux de Substrate demeurent ; pour repartir d'un cluster vierge, lancez `colima kubernetes reset -p kubernetes`, ou `colima delete -p kubernetes` pour supprimer la VM.
+Le script ([local/down.sh](local/down.sh)) supprime le cluster `ax-local`, le registre local et ses images, `~/.kube/kubeconfig-ax-local` et `workshop.env`. Si le registre `kind-registry` contient d'autres images que celle de l'atelier, il est conservé. Les binaires de `~/.ax/bin` restent en place. Pour une simple pause, `ax local stop` arrête le cluster sans rien perdre.
 
 Coûts : sur Kapsule, compter environ 0,25 €/h pour deux nœuds PRO2-XS, plus quelques centimes d'inférence et de stockage. Sur GKE, AKS et EKS, le plan de contrôle et la passerelle NAT (AWS) sont facturés en plus : ne laissez pas l'environnement tourner après la séance.
 
-Le répertoire `.work/` (clones d'AX et de Substrate, manifests résolus) peut être supprimé sans risque.
+Le répertoire `.work/` (clone de Substrate, manifests résolus) peut être supprimé sans risque.
 
 ---
 
 ## Pour aller plus loin
 
-- **Runner personnalisé** : le contrat du PID 1 des sandboxes est documenté dans [google/ax docs/runner.md](https://github.com/google/ax/blob/v0.3.1/docs/runner.md). Écrivez un runner qui répond 200 sur `/readyz` immédiatement, puis prépare le Workspace et publie son propre état : est-ce une bonne correction de l'exercice 2 ?
-- **Contrôle fin de la sortie** : réinstallez Substrate avec le dataplane Envoy et `--experimental-use-sdsmint` pour filtrer le HTTPS requête par requête, voire injecter des identifiants à la sortie (`docs/egress-credential-injection.md` dans Substrate).
-- **Ressource `Model`** : `ax apply` d'un `Model` (`provider: google`) l'enregistre, mais AX v0.3.1 ne l'utilise que pour le bootstrap par `goal`, lui-même bloqué par [#375](https://github.com/google/ax/issues/375). Suivez la proposition de fournisseur compatible OpenAI de cette issue.
-- **Micro-VM** : Substrate sait aussi exécuter les acteurs dans des micro-VM (Kata Containers + Cloud Hypervisor), sur des nœuds avec virtualisation imbriquée.
+- **Votre propre agent** : écrivez un lanceur pour un autre agent de code. Le contrat (`AX_GOAL_FILE`, `AX_CONFIG_FILE`, `AX_OUTPUT_FILE`) est décrit dans [docs/runner.md](https://github.com/google/ax/blob/v0.4.0/docs/runner.md).
+- **Changer de cluster** : `ax promote task <nom> --to <contexte>` transfère une Task vers un autre cluster, par exemple du poste vers le cloud.
+- **Injection en HTTPS** : ajoutez une règle `https` avec `replaceHeaders` pour donner à l'agent un accès GitHub en lecture, sans lui remettre le jeton.
+- **Micro-VM** : Substrate sait aussi exécuter les acteurs dans des micro-VM (Cloud Hypervisor), sur des nœuds avec virtualisation imbriquée.
 - **kagent** : le framework d'agents CNCF [kagent](https://github.com/kagent-dev/kagent) s'appuie aussi sur Agent Substrate.
 - **Autres ateliers** : [Crossplane](../crossplane/README.md) et [Kratix](../kratix/README.md) pour construire la plateforme qui fournirait ces environnements d'agents en libre-service.
 
@@ -641,53 +650,52 @@ Le répertoire `.work/` (clones d'AX et de Substrate, manifests résolus) peut �
 
 ### Avant la séance
 
-- Lancez `tofu apply` puis les étapes 1 à 3 **en début de séance** (ou la veille) : environ 25 minutes cumulées, dont 10 de build ko pour Substrate. Pendant ce temps, présentez l'architecture et les concepts.
-- Vérifiez la disponibilité de Kubernetes 1.37 chez le fournisseur choisi (`scw k8s version list`, `gcloud container get-server-config`, `az aks get-versions`, `aws eks describe-cluster-versions`).
+- **Rejouez l'atelier complet** sur le fournisseur choisi : la version actuelle n'a pas encore été validée sur un cluster (voir l'avertissement en tête).
+- Lancez `tofu apply` puis les étapes 1 à 3 **en début de séance** (ou la veille). Pendant ce temps, présentez l'architecture et les concepts.
+- Vérifiez la disponibilité de Kubernetes 1.37 chez le fournisseur (`scw k8s version list`, `gcloud container get-server-config`, `az aks get-versions`, `aws eks describe-cluster-versions`). Sur GKE, visez au moins `1.37.2-gke.1325000`, qui corrige des pertes de connexions TCP.
 - Après la fusion de l'atelier, le kata est cloné depuis `main`. Pour tester une branche : `KATA_BRANCH=<branche> ./scripts/render.sh tasks/04-agent.yaml | ax apply -f -`.
-- **Variante locale** : faites créer le profil Colima et lancer les étapes 0 à 3 avant la séance. Vérifiez qu'il reste au moins 15 Gio libres sur le disque du Mac, et que le modèle local est chargé avec un contexte d'au moins 32 000 tokens.
+- **Variante locale** : faites lancer `./local/up.sh` et l'étape 3 avant la séance (téléchargement des images). Vérifiez l'espace disque, et que le modèle est chargé avec un contexte d'au moins 32 000 tokens.
 
-### Temps indicatifs mesurés (Kapsule, 2 × PRO2-XS)
+### Temps indicatifs
 
-| Étape | Durée |
-|---|---|
-| `tofu apply` | 6 à 8 min |
-| Installation de Substrate (premier lancement / relance) | ≈ 10 min / ≈ 3 min |
-| Installation d'AX | ≈ 3 min |
-| Image des sandboxes (Mac ARM, sans émulation) | ≈ 5 min |
-| Création d'une Task jusqu'à `Ready` | ≈ 12 s |
-| Suspend / resume | ≈ 3 s chacun |
-| Exécution de l'agent sur le kata | ≈ 30 s |
+Mesurés avec la version **précédente** de l'atelier (AX v0.3.1), à remesurer. Les étapes 1 et 2 devraient être plus courtes, puisqu'elles ne construisent plus d'images.
 
-### Temps indicatifs mesurés (variante locale, Mac M1 Pro, VM de 6 vCPU et 16 Gio)
+| Étape | Kapsule, 2 × PRO2-XS | Local, Mac M1 Pro |
+|---|---|---|
+| `tofu apply` | 6 à 8 min | sans objet |
+| Image des sandboxes | ≈ 5 min | ≈ 6 min |
+| Création d'une Task jusqu'à `Ready` | ≈ 12 s | ≈ 6 s |
+| Suspend / resume | ≈ 3 s chacun | ≈ 1 s chacun |
+| Exécution de l'agent sur le kata | ≈ 30 s | ≈ 3 min 20 s |
 
-| Étape | Durée |
-|---|---|
-| `local/up.sh` | < 1 min |
-| Installation de Substrate (relance, cache Go déjà rempli) | ≈ 6 min |
-| Installation d'AX | ≈ 2 min |
-| Image des sandboxes (arm64, natif) | ≈ 6 min |
-| Création d'une Task jusqu'à `Ready` | ≈ 6 s |
-| Suspend / resume | ≈ 1 s chacun |
-| Exécution de l'agent sur le kata (LM Studio, `ornith-1.5-9b-mlx`, contexte 32k) | ≈ 3 min 20 s |
-
-Le premier lancement de l'installation de Substrate compile tout depuis zéro et dure plus longtemps. La durée de l'agent dépend surtout du modèle local et de sa longueur de contexte.
+La durée de l'agent dépend surtout du modèle et, en local, de sa longueur de contexte.
 
 ### Erreurs fréquentes
 
-- **`must be pinned by digest`** dans `ax describe task` : manifest appliqué sans `scripts/render.sh`, ou image non poussée. Lancez `./scripts/30-build-agent-image.sh`.
-- **`ActorCreationFailed ... actor template not found`** : conséquence de l'erreur précédente (AX ne remonte pas la cause ; lisez `kubectl -n ax-system logs deploy/ax-controller`).
+- **La Task reste `Suspended`** : c'est l'état initial. Lancez `ax resume task <nom>`.
+- **`already exists and is immutable`** : une Task ou un Workspace ne se modifie pas. Supprimez-le, puis recréez-le.
+- **`failed setup (...); delete and recreate it`** : la préparation du Workspace a échoué. La cause est dans `ax describe workspace <nom>`.
+- **Refus d'une image sans digest** : manifest appliqué sans `scripts/render.sh`, ou image non poussée. Lancez `./scripts/30-build-agent-image.sh`.
+- **`Could not resolve host` dans une sandbox** : l'hôte n'est dans aucune règle de la Gateway, ou la Task n'a pas de Gateway. Les règles sont copiées à la création de la Task : après une modification, réappliquez la Gateway, puis supprimez et recréez la Task. Les refus HTTP apparaissent dans `kubectl -n ate-system logs deploy/atenet-egress --all-containers`.
+- **LiteLLM refuse les requêtes de l'agent** : identifiant non injecté. Vérifiez le label du Secret `llm-gateway-access` et relancez `./scripts/40-install-llm-gateway.sh` (le fournisseur d'identifiants ne lit sa politique qu'au démarrage). Après une réinstallation de Substrate (script 10), relancez les scripts 20 et 40 dans cet ordre.
+- **`dubious ownership`** avec `git` dans `ax ssh` : la session est `root`, les fichiers appartiennent à l'UID 1000 (voir l'exercice 2).
+- **`ax ssh` échoue sur un droit d'accès** : votre compte doit pouvoir créer des `PodCertificateRequest` dans `ax-system`.
+- **Installation de Substrate bloquée sur les `ClusterTrustBundle`** : cluster antérieur à Kubernetes 1.37.
+- **`no matches for kind "PodMonitoring"`** : le composant `non-gke` n'a pas été appliqué (`SNAPSHOT_BACKEND` doit valoir `s3` hors GKE).
+- **Aucune sandbox n'a de réseau, même avec une Gateway** : la documentation d'AX signale que certains nœuds ont besoin de `net.ipv4.conf.all.proxy_arp=1`.
+- **`ax-postgres` reste `Pending`** : le cluster n'a pas de StorageClass par défaut.
 - **`resource project with ID ... is not found`** (Scaleway) : le projet par défaut de votre profil `scw` n'existe pas ou n'est pas accessible avec cette clé. Exportez `SCW_DEFAULT_PROJECT_ID` (voir `scw account project list`).
 - **`BucketAlreadyOwnedByYou`** (Scaleway, après un `apply` interrompu) : le bucket a été créé mais n'est pas dans l'état. `tofu import scaleway_object_bucket.snapshots fr-par/<nom>@<project-id>`, puis relancez `tofu apply`.
-- **Installation de Substrate bloquée sur « Waiting for podcertificate ClusterTrustBundles »** : cluster antérieur à 1.37 (ou 1.36 sans APIs bêta), ou `certificates.k8s.io/v1beta1` non servie (`the server could not find the requested resource` dans `kubectl -n podcertificate-controller-system logs deploy/podcertificate-controller`). C'est le cas de k3s sans l'option `runtime-config` de la variante locale.
-- **`no matches for kind "PodMonitoring"`** : le composant `non-gke` n'a pas été appliqué (`SNAPSHOT_BACKEND` doit valoir `s3` hors GKE).
-- **Atelet n'est sur aucun nœud** : un nœud ajouté après l'installation n'a pas le label `ate.dev/substrate-version`. `kubectl label node <nœud> ate.dev/substrate-version=v0.3.0`.
-- **`denied: ... unauthorized` pendant les builds** : `docker login` au registre de session non fait (étape 0).
-- **L'agent attend indéfiniment la passerelle** : `EgressPolicy` absente ou nom d'hôte/port incorrect. Les refus apparaissent dans `kubectl -n ate-system logs deploy/atenet-egress`.
-- **`serveur LLM injoignable ou jeton refusé`** (variante locale, `local/up.sh`) : le serveur LLM du Mac est arrêté, écoute sur un autre port, ou exige un jeton (`LOCAL_LLM_API_KEY`).
-- **Le disque du Mac se remplit** (variante locale) : le disque virtuel de Colima grossit avec les images et ne rend pas seul l'espace libéré dans la VM. Supprimez ce qui ne sert plus (`docker builder prune -af`), puis lancez `colima ssh -p kubernetes -- sudo fstrim /var/lib/docker`.
-- **L'agent tourne en rond ou ne termine pas** (variante locale) : modèle local trop petit, ou contexte trop court (OpenCode perd alors le début de la conversation). Rechargez le modèle avec 32 000 tokens de contexte ou plus, ou essayez un modèle plus gros.
-- **Après un redémarrage de la VM Colima** (variante locale) : relancez `./local/up.sh`, qui régénère le kubeconfig (le port de l'API peut changer). Si l'adresse du nœud a changé, relancez aussi `./scripts/10-install-substrate.sh`, pour qu'atelet pointe vers la nouvelle adresse du registre.
+- **`denied: ... unauthorized` pendant le push de l'image** : `docker login` au registre de session non fait (étape 0).
+- **`serveur LLM injoignable ou jeton refusé`** (variante locale) : le serveur LLM du poste est arrêté, écoute sur un autre port, ou exige un jeton (`LOCAL_LLM_API_KEY`).
+- **L'agent tourne en rond ou ne termine pas** (variante locale) : modèle trop petit, ou contexte trop court (OpenCode perd alors le début de la conversation). Rechargez le modèle avec 32 000 tokens de contexte ou plus, ou essayez un modèle plus gros.
+- **Le disque du Mac se remplit** (variante locale, Colima) : le disque virtuel ne rend pas seul l'espace libéré. Supprimez ce qui ne sert plus, puis lancez `colima ssh -- sudo fstrim -a`.
 
 ### Versions épinglées
 
-Toutes dans [versions.env](versions.env) : AX v0.3.1, Agent Substrate v0.3.0, ko v0.19.1, OpenCode v1.18.34, ripgrep 15.1.0, LiteLLM v1.103.2 (image signée, épinglée par digest) ; pour la variante locale, k3s v1.37.1+k3s1 et le registre `registry:3` (épinglé par digest). AX v0.3.1 est compilé contre une révision de Substrate antérieure à v0.3.0 ; v0.3.0 est la release la plus proche, et c'est la combinaison validée ici. Avant de monter une version, rejouez l'atelier complet : la branche `main` d'AX a déjà remplacé Redis Streams par une exécution directe et rendu les Tasks immuables.
+Toutes dans [versions.env](versions.env) : AX v0.4.0, Agent Substrate v1.0.1, OpenCode v1.18.34, ripgrep 15.1.0, LiteLLM v1.103.2 et le registre local `registry:3` (ces deux dernières images épinglées par digest).
+
+- AX v0.4.0 est compilé contre Substrate v1.0.0 ; la v1.0.1 en est le correctif. La v1.1.0 existe, mais AX ne la prend pas encore en référence. La variante locale utilise la v1.0.0, embarquée dans `ax local`.
+- OpenCode et LiteLLM sont restés aux versions de l'atelier précédent : OpenCode v2 est un changement majeur, à évaluer séparément.
+
+Avant de monter une version, relisez les notes de release et rejouez l'atelier complet.

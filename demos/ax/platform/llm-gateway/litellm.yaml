@@ -3,6 +3,8 @@
 #
 # Les vrais identifiants restent dans le Secret llm-gateway-credentials (ou dans
 # l'identité de workload du ServiceAccount) : les sandboxes AX n'en voient aucun.
+# La passerelle a sa propre clé d'accès (Secret llm-gateway-access), que la
+# passerelle de sortie de Substrate ajoute aux requêtes des sandboxes autorisées.
 #
 # Rendu par scripts/40-install-llm-gateway.sh (${LITELLM_IMAGE}).
 apiVersion: v1
@@ -44,6 +46,11 @@ spec:
           envFrom:
             - secretRef:
                 name: llm-gateway-credentials
+          env:
+            # Sans clé, tout client réseau de la passerelle pourrait consommer le LLM.
+            - name: LITELLM_MASTER_KEY
+              valueFrom:
+                secretKeyRef: { name: llm-gateway-access, key: api-key }
           readinessProbe:
             httpGet:
               path: /health/readiness

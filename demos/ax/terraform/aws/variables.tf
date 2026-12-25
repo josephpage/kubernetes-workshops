@@ -1,7 +1,7 @@
 variable "region" {
   type        = string
   default     = "eu-west-3"
-  description = "Région AWS du cluster, des registres privés et du bucket de snapshots."
+  description = "Région AWS du cluster et du bucket de snapshots."
 }
 
 variable "cluster_name" {
@@ -13,7 +13,7 @@ variable "cluster_name" {
 variable "kubernetes_version" {
   type        = string
   default     = "1.37"
-  description = "Version Kubernetes. Agent Substrate exige 1.37+ ; EKS ne permet pas d'activer les APIs bêta de la 1.36."
+  description = "Version Kubernetes. Agent Substrate exige 1.37+ (sur EKS depuis octobre 2026), car EKS ne permet pas d'activer les APIs bêta de la 1.36."
 
   validation {
     condition     = can(regex("^1\\.(3[7-9]|[4-9][0-9])$", var.kubernetes_version))

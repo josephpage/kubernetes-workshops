@@ -25,14 +25,47 @@ require_cmd() {
 
 # Charge le contrat généré par OpenTofu (terraform/<cloud>).
 load_workshop_env() {
-  [[ -f "${WORKSHOP_ENV}" ]] || die "${WORKSHOP_ENV} introuvable : lancez d'abord tofu apply dans terraform/<cloud>"
+  [[ -f "${WORKSHOP_ENV}" ]] || die "${WORKSHOP_ENV} introuvable : lancez d'abord tofu apply dans terraform/<cloud> (ou local/up.sh)"
   # shellcheck source=/dev/null
   source "${WORKSHOP_ENV}"
   [[ -f "${KUBECONFIG}" ]] || die "kubeconfig introuvable : ${KUBECONFIG}"
 }
 
-# ko est lancé via `go run` : pas d'installation supplémentaire, version épinglée.
-ko() { go run "github.com/google/ko@${KO_VERSION}" "$@"; }
+# Binaires installés par l'atelier (ax, kubectl-ate), aux versions épinglées.
+AX_BIN_DIR="${AX_BIN_DIR:-${HOME}/.ax/bin}"
+export PATH="${AX_BIN_DIR}:${PATH}"
+
+# Installe le CLI ax de la release épinglée. L'installeur officiel, lu au tag de
+# la release, vérifie la somme SHA-256 de l'archive.
+install_ax_cli() {
+  if [[ -x "${AX_BIN_DIR}/ax" ]] && "${AX_BIN_DIR}/ax" version 2>/dev/null | grep -qF "${AX_VERSION} "; then
+    return 0
+  fi
+  log "Installation du CLI ax ${AX_VERSION} dans ${AX_BIN_DIR}"
+  curl -fsSL "https://raw.githubusercontent.com/google/ax/${AX_VERSION}/install.sh" -o "${WORK_DIR}/ax-install.sh"
+  AX_VERSION="${AX_VERSION}" AX_INSTALL_DIR="${AX_BIN_DIR}" sh "${WORK_DIR}/ax-install.sh"
+}
+
+# Installe le plugin kubectl-ate publié avec la release de Substrate, après
+# vérification de sa somme SHA-256.
+install_kubectl_ate() {
+  local os arch asset url expected actual
+  os="$(uname -s | tr '[:upper:]' '[:lower:]')"
+  case "$(uname -m)" in
+    x86_64) arch=amd64 ;;
+    arm64 | aarch64) arch=arm64 ;;
+    *) die "architecture non supportée : $(uname -m)" ;;
+  esac
+  asset="kubectl-ate-${os}-${arch}"
+  url="https://github.com/agent-substrate/substrate/releases/download/${SUBSTRATE_VERSION}/${asset}"
+  log "Installation du plugin kubectl-ate ${SUBSTRATE_VERSION} dans ${AX_BIN_DIR}"
+  mkdir -p "${AX_BIN_DIR}"
+  curl -fsSL "${url}" -o "${WORK_DIR}/${asset}"
+  expected="$(curl -fsSL "${url}.sha256" | awk '{print $1}')"
+  actual="$( (sha256sum "${WORK_DIR}/${asset}" 2>/dev/null || shasum -a 256 "${WORK_DIR}/${asset}") | awk '{print $1}')"
+  [[ -n "${expected}" && "${expected}" == "${actual}" ]] || die "somme SHA-256 inattendue pour ${asset}"
+  install -m 0755 "${WORK_DIR}/${asset}" "${AX_BIN_DIR}/kubectl-ate"
+}
 
 # Clone (ou réutilise) un dépôt GitHub à un tag donné, en lecture seule.
 clone_at() {
@@ -65,16 +98,18 @@ resolve_agent_image() {
 
 # Vérifie que le cluster sert les APIs de certificats dont Substrate a besoin.
 check_cluster_prereqs() {
-  local server_version
+  local server_version resource
   server_version="$(kubectl version -o json | perl -0ne 'print "$1.$2" if /"serverVersion".*?"major":\s*"(\d+)".*?"minor":\s*"(\d+)/s')"
   log "Cluster Kubernetes ${server_version} (minimum ${KUBERNETES_MIN_VERSION})"
-  kubectl api-resources --api-group=certificates.k8s.io -o name | grep -q '^clustertrustbundles' \
-    || die "l'API ClusterTrustBundle n'est pas servie : Kubernetes 1.37+ requis (ou 1.36 avec les APIs bêta activées)"
-  kubectl api-resources --api-group=certificates.k8s.io -o name | grep -q '^podcertificaterequests' \
-    || die "l'API PodCertificateRequest n'est pas servie : Kubernetes 1.37+ requis"
-  # Substrate v0.3.0 écrit les ClusterTrustBundles en v1beta1, version que tous
-  # les clusters 1.37 ne servent pas (k3s : --kube-apiserver-arg=runtime-config=...).
-  kubectl get --raw /apis/certificates.k8s.io/v1beta1 2>/dev/null | grep -q '"clustertrustbundles"' \
-    || die "ClusterTrustBundle n'est pas servi en certificates.k8s.io/v1beta1, que Substrate v0.3.0 utilise (option d'API server runtime-config=certificates.k8s.io/v1beta1=true)"
+  for resource in clustertrustbundles podcertificaterequests; do
+    kubectl api-resources --api-group=certificates.k8s.io -o name | grep -q "^${resource}" \
+      || die "l'API ${resource} n'est pas servie : Kubernetes ${KUBERNETES_MIN_VERSION}+ requis (ou 1.36 avec les APIs bêta activées)"
+  done
+  # Le cache d'images de Substrate monte ses couches avec lowerdir+ (Linux 6.8).
+  local kernel
+  for kernel in $(kubectl get nodes -o jsonpath='{.items[*].status.nodeInfo.kernelVersion}'); do
+    printf '6.8\n%s\n' "${kernel}" | sort -V -C \
+      || warn "nœud en noyau ${kernel} : Substrate attend Linux 6.8+ (sauf correctif rétroporté)"
+  done
   ok "APIs ClusterTrustBundle et PodCertificateRequest disponibles"
 }

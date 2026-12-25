@@ -9,6 +9,6 @@ load_workshop_env >/dev/null
 AGENT_IMAGE="${AGENT_IMAGE:-$(resolve_agent_image)}"
 export AGENT_IMAGE
 export ATESPACE="${ATESPACE:-default}"
-# Branche du dépôt cloné par le Workspace de l'exercice 6 (main une fois l'atelier fusionné).
+# Branche du dépôt cloné par le Workspace de l'exercice 5 (main une fois l'atelier fusionné).
 export KATA_BRANCH="${KATA_BRANCH:-main}"
 render "$@"

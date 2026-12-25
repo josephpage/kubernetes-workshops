@@ -1,26 +1,4 @@
-# --- Registres ----------------------------------------------------------------
-
-# ko pousse chaque composant dans son propre dépôt (<préfixe>/atelet, .../ateapi...) :
-# ECR les crée au premier push grâce à ce modèle (CREATE_ON_PUSH).
-resource "aws_ecr_repository_creation_template" "workshop" {
-  prefix               = var.cluster_name
-  description          = "Dépôts créés à la volée par ko pour l'atelier AX"
-  applied_for          = ["CREATE_ON_PUSH"]
-  image_tag_mutability = "MUTABLE"
-
-  lifecycle_policy = jsonencode({
-    rules = [{
-      rulePriority = 1
-      description  = "Garde les 10 dernières images"
-      selection = {
-        tagStatus   = "any"
-        countType   = "imageCountMoreThan"
-        countNumber = 10
-      }
-      action = { type = "expire" }
-    }]
-  })
-}
+# --- Registre -----------------------------------------------------------------
 
 # Image des sandboxes : tirée par atelet sans identifiants.
 resource "aws_ecrpublic_repository" "agent_runner" {
@@ -29,7 +7,7 @@ resource "aws_ecrpublic_repository" "agent_runner" {
   force_destroy   = true
 
   catalog_data {
-    description = "Image des sandboxes de l'atelier AX (runner AX + OpenCode)"
+    description = "Image des sandboxes de l'atelier AX (OpenCode + Python)"
   }
 }
 
@@ -123,7 +101,6 @@ resource "local_sensitive_file" "workshop_env" {
     cluster_name = var.cluster_name
     kubeconfig   = local_sensitive_file.kubeconfig.filename
 
-    image_repo       = "${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com/${var.cluster_name}"
     agent_image_repo = aws_ecrpublic_repository.agent_runner.repository_uri
 
     snapshot_backend     = "s3"
@@ -134,6 +111,9 @@ resource "local_sensitive_file" "workshop_env" {
     s3_access_key_id     = "" # EKS Pod Identity
     s3_secret_access_key = ""
     s3_in_cluster        = "false"
+
+    snapshot_transfer_gsa_name   = ""
+    snapshot_transfer_project_id = ""
 
     llm_provider                   = "aws"
     llm_model                      = var.llm_model

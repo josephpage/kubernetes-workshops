@@ -1,5 +1,3 @@
-# Le nom est ignoré : le patch s'applique à la cible désignée dans kustomization.yaml
-# (le DaemonSet atelet-<version>).
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -8,8 +6,9 @@ metadata:
 spec:
   template:
     spec:
-      containers:
-        - name: atelet
+      initContainers:
+        # Sidecar natif (initContainer avec restartPolicy: Always).
+        - name: objectstore-plugin
           env:
             - name: ATE_STORAGE_BACKEND
               value: s3
@@ -31,3 +30,15 @@ spec:
             - name: AWS_SECRET_ACCESS_KEY
               valueFrom:
                 secretKeyRef: { name: ate-snapshot-storage, key: AWS_SECRET_ACCESS_KEY, optional: true }
+      containers:
+        - name: atelet
+          volumeMounts:
+            - mountPath: /run/image-credential-provider/bin
+              $patch: delete
+            - mountPath: /run/image-credential-provider/config.yaml
+              $patch: delete
+      volumes:
+        - name: image-credential-provider-bin
+          $patch: delete
+        - name: image-credential-provider-config
+          $patch: delete

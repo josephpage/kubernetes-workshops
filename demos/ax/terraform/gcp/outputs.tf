@@ -10,7 +10,7 @@ output "workshop_env_file" {
 
 output "registry_login" {
   value       = "gcloud auth configure-docker ${var.region}-docker.pkg.dev"
-  description = "Commande d'authentification Docker/ko à Artifact Registry."
+  description = "Commande d'authentification Docker à Artifact Registry."
 }
 
 output "snapshots_bucket" {

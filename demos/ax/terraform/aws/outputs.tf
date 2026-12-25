@@ -9,8 +9,8 @@ output "workshop_env_file" {
 }
 
 output "registry_login" {
-  value       = "aws ecr get-login-password --region ${var.region} | docker login --username AWS --password-stdin ${data.aws_caller_identity.current.account_id}.dkr.ecr.${var.region}.amazonaws.com && aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws"
-  description = "Commande d'authentification Docker/ko aux registres ECR et ECR Public."
+  value       = "aws ecr-public get-login-password --region us-east-1 | docker login --username AWS --password-stdin public.ecr.aws"
+  description = "Commande d'authentification Docker à ECR Public."
 }
 
 output "snapshots_bucket" {

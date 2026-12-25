@@ -1,0 +1,45 @@
+# Installation d'Agent Substrate, décrite dans un document que l'on peut
+# versionner (nouveauté de Substrate 1.0) au lieu d'une suite d'options.
+# Rendu par scripts/10-install-substrate.sh, puis passé à
+#   ate-setup deploy ate-system --config <ce fichier>
+# Référence : docs/guides/operator-install.md dans agent-substrate/substrate.
+apiVersion: install.ate.dev/v1alpha1
+kind: SubstrateInstall
+
+namespace: ate-system
+rolloutTimeout: 10m0s
+
+# Images publiées avec la release : l'installeur résout et épingle leurs digests.
+images:
+  repo: ${SUBSTRATE_IMAGE_REPO}
+  tag: ${SUBSTRATE_VERSION}
+
+atenet:
+  # Envoy est le dataplane par défaut, et le seul qui sache injecter des
+  # identifiants à la sortie des sandboxes (exercice 5).
+  dataplane: envoy
+  egress:
+    # Fournisseur d'identifiants : les Secrets Kubernetes du cluster.
+    credentialProvider: '{"name":"k8s.io"}'
+
+# Emplacement des snapshots, commun à tout le cluster. Le schéma est toujours
+# gs://, même avec un stockage S3.
+storage:
+  snapshotLocation: ${SNAPSHOT_LOCATION}
+  transferGSAName: ${SNAPSHOT_TRANSFER_GSA_NAME}
+
+# Compte de service GCP qui transfère les snapshots, sur GKE. Hors GKE,
+# l'installeur exige ces deux valeurs mais le backend S3 ne s'en sert pas :
+# le script y met des valeurs factices.
+gcp:
+  projectID: ${SNAPSHOT_TRANSFER_PROJECT_ID}
+
+ateapi:
+  authz:
+    # Propriétaires de l'API : le ServiceAccount de `kubectl ate` et ax-server.
+    bootstrapOwners: system:serviceaccount:ate-system:ate-client,system:serviceaccount:ax-system:ax-server
+
+# Clients autorisés à joindre les sandboxes par le router d'entrée. `ax install`
+# ajoute les mêmes droits, mais en modifiant les Deployments : les déclarer ici
+# évite de les perdre si l'on relance l'installation de Substrate.
+ingressAllowedSPIFFEIDs: spiffe://cluster.local/ns/ax-system/sa/ax-server

@@ -10,7 +10,7 @@ output "workshop_env_file" {
 
 output "registry_login" {
   value       = "echo \"$SCW_SECRET_KEY\" | docker login ${scaleway_registry_namespace.this.endpoint} -u nologin --password-stdin"
-  description = "Commande d'authentification Docker/ko au registre de session."
+  description = "Commande d'authentification Docker au registre de session."
 }
 
 output "snapshots_bucket" {

@@ -1,7 +1,7 @@
 # Variante locale : serveur compatible OpenAI qui tourne sur le poste du
 # participant (LM Studio, Ollama, llama.cpp...), configuré par local/up.sh.
 # ${LLM_MODEL} est l'identifiant du modèle côté serveur ; LLM_API_BASE pointe
-# vers le Mac vu depuis la VM Colima (host.lima.internal).
+# vers le poste, vu depuis le cluster.
 model_list:
   - model_name: workshop-model
     litellm_params:

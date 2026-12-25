@@ -55,7 +55,7 @@ spec:
         fsGroup: 10001
       containers:
         - name: rustfs
-          image: rustfs/rustfs:1.0.0-beta.3@sha256:378642b05b7dcb4849fb77ebe6aca4ced1c3f66e7e504247df95a5c9018d3358
+          image: rustfs/rustfs:1.0.3@sha256:9ca9559533b537d10482fe923288b676ad08f92a7069d9a17327fbae3cab688b
           ports:
             - containerPort: 9000
               name: api
@@ -96,7 +96,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: create-bucket
-          image: amazon/aws-cli:2.17.0@sha256:643507c10ada7964ca6157b3d799f030b90577643da9955d319a77399ed80d73
+          image: amazon/aws-cli:2.38.5@sha256:c8156a0e74e13929a42d7e60f0d4e14e7d28d980cd21822505d4bff80e5460c1
           envFrom:
             - secretRef:
                 name: ate-snapshot-storage
@@ -111,3 +111,29 @@ spec:
                 echo "rustfs pas encore prêt ($i/60)"; sleep 2
               done
               exit 1
+---
+# Substrate 1.0 refuse par défaut tout trafic entrant dans ate-system : on ouvre
+# l'API S3 aux seuls sidecars de stockage et au Job de création du bucket.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: rustfs
+  namespace: ate-system
+spec:
+  podSelector:
+    matchLabels:
+      app: rustfs
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values: [ate-api-server, atelet]
+        - podSelector:
+            matchLabels:
+              batch.kubernetes.io/job-name: rustfs-bucket-init
+      ports:
+        - protocol: TCP
+          port: api

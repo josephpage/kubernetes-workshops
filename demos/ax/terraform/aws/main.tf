@@ -1,8 +1,7 @@
 # Infrastructure de l'atelier AX sur AWS :
 # - un VPC et un cluster EKS 1.37 (2 nœuds x86_64, taille fixe) ;
-# - ECR privé, avec création des dépôts à la volée (ko pousse une image par composant) ;
-# - ECR Public pour l'image des sandboxes : atelet (Substrate v0.3.0) ne sait pas
-#   s'authentifier auprès d'ECR privé ;
+# - ECR Public pour l'image des sandboxes : atelet (Substrate) la tire sans
+#   identifiants ;
 # - un bucket S3 pour les snapshots, accessible par atelet et ate-api-server via
 #   EKS Pod Identity (aucune clé statique) ;
 # - l'accès à Bedrock pour la passerelle LLM, via EKS Pod Identity également.
@@ -16,8 +15,6 @@ resource "random_id" "suffix" {
 data "aws_availability_zones" "available" {
   state = "available"
 }
-
-data "aws_caller_identity" "current" {}
 
 locals {
   suffix = random_id.suffix.hex

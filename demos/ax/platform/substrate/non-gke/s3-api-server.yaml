@@ -6,8 +6,9 @@ metadata:
 spec:
   template:
     spec:
-      containers:
-        - name: ate-api-server
+      initContainers:
+        # Sidecar natif (initContainer avec restartPolicy: Always).
+        - name: objectstore-plugin
           env:
             - name: ATE_STORAGE_BACKEND
               value: s3

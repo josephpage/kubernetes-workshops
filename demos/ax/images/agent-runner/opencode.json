@@ -9,7 +9,7 @@
       "name": "Passerelle LLM de l'atelier (LiteLLM)",
       "options": {
         "baseURL": "{env:LLM_GATEWAY_URL}",
-        "apiKey": "aucune-cle-dans-la-sandbox"
+        "apiKey": "remplacee-par-la-passerelle-de-sortie"
       },
       "models": {
         "workshop-model": {

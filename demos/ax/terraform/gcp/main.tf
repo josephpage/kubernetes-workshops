@@ -1,13 +1,14 @@
 # Infrastructure de l'atelier AX sur Google Cloud :
-# - un cluster GKE Standard 1.37 (canal RAPID, GKE Dataplane V2, Workload Identity) ;
-# - un dépôt Artifact Registry (images Substrate, AX et des sandboxes) ;
+# - un cluster GKE Standard 1.37 (canal REGULAR, GKE Dataplane V2, Workload Identity) ;
+# - un dépôt Artifact Registry (image des sandboxes) ;
 # - un bucket GCS pour les snapshots : c'est la configuration native de Substrate
-#   (backend gcs), sans composant « portable-s3 » ;
+#   (backend gcs), sans le composant « non-gke » ;
 # - l'accès à Vertex AI (Gemini) pour la passerelle LLM.
 #
 # Les ServiceAccounts Kubernetes sont désignés directement comme principaux IAM
-# (Workload Identity Federation for GKE) : aucun compte de service Google à
-# emprunter, aucune clé.
+# (Workload Identity Federation for GKE), sans aucune clé. Seule exception, imposée
+# par Substrate 1.0 : un compte de service Google dédié au transfert des snapshots,
+# dont ate-api-server tire des jetons restreints à une seule sandbox.
 
 resource "random_id" "suffix" {
   byte_length = 3
@@ -30,6 +31,7 @@ resource "google_project_service" "apis" {
     "artifactregistry.googleapis.com",
     "storage.googleapis.com",
     "aiplatform.googleapis.com",
+    "iamcredentials.googleapis.com",
   ])
   service            = each.key
   disable_on_destroy = false
@@ -60,11 +62,11 @@ resource "google_container_cluster" "this" {
   location            = var.zone
   deletion_protection = false
 
-  # 1.37 n'est disponible que dans le canal RAPID (octobre 2026). Les canaux
+  # 1.37 est disponible dans le canal REGULAR (décembre 2026). Les canaux
   # imposent la mise à jour automatique des nœuds : la fenêtre de maintenance
   # ci-dessous la repousse au dimanche matin.
   release_channel {
-    channel = "RAPID"
+    channel = "REGULAR"
   }
   min_master_version = var.kubernetes_version
 
@@ -153,11 +155,12 @@ resource "google_artifact_registry_repository" "this" {
   repository_id = "${var.cluster_name}-${local.suffix}"
   location      = var.region
   format        = "DOCKER"
-  description   = "Images de l'atelier AX (Substrate, AX, sandboxes)"
+  description   = "Image des sandboxes de l'atelier AX"
   depends_on    = [google_project_service.apis]
 }
 
-# atelet tire l'image des sandboxes avec sa propre identité (--gcp-auth-for-image-pulls).
+# atelet tire l'image des sandboxes avec le plugin d'identifiants du kubelet de GKE,
+# monté dans son pod.
 resource "google_artifact_registry_repository_iam_member" "atelet" {
   repository = google_artifact_registry_repository.this.name
   location   = var.region
@@ -175,12 +178,25 @@ resource "google_storage_bucket" "snapshots" {
   public_access_prevention    = "enforced"
 }
 
+# Les nœuds n'ont aucun accès au bucket : pour chaque transfert, ate-api-server
+# emprunte ce compte et remet à atelet un jeton limité aux snapshots de la sandbox.
+resource "google_service_account" "snapshot_transfer" {
+  account_id   = "${var.cluster_name}-snap-${local.suffix}"
+  display_name = "Transfert des snapshots de l'atelier AX"
+}
+
+resource "google_service_account_iam_member" "snapshot_transfer" {
+  service_account_id = google_service_account.snapshot_transfer.name
+  role               = "roles/iam.serviceAccountTokenCreator"
+  member             = local.ate_api
+}
+
 resource "google_storage_bucket_iam_member" "snapshots" {
   for_each = {
-    "atelet-admin"   = { member = local.atelet, role = "roles/storage.objectAdmin" }
-    "atelet-viewer"  = { member = local.atelet, role = "roles/storage.bucketViewer" }
-    "ate-api-admin"  = { member = local.ate_api, role = "roles/storage.objectAdmin" }
-    "ate-api-viewer" = { member = local.ate_api, role = "roles/storage.bucketViewer" }
+    "transfer-admin"  = { member = google_service_account.snapshot_transfer.member, role = "roles/storage.objectAdmin" }
+    "transfer-viewer" = { member = google_service_account.snapshot_transfer.member, role = "roles/storage.bucketViewer" }
+    "ate-api-admin"   = { member = local.ate_api, role = "roles/storage.objectAdmin" }
+    "ate-api-viewer"  = { member = local.ate_api, role = "roles/storage.bucketViewer" }
   }
   bucket = google_storage_bucket.snapshots.name
   role   = each.value.role
@@ -205,7 +221,6 @@ resource "local_sensitive_file" "workshop_env" {
     cluster_name = var.cluster_name
     kubeconfig   = local_sensitive_file.kubeconfig.filename
 
-    image_repo       = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.this.repository_id}"
     agent_image_repo = "${var.region}-docker.pkg.dev/${var.project_id}/${google_artifact_registry_repository.this.repository_id}/ax-agent-runner"
 
     snapshot_backend     = "gcs"
@@ -216,6 +231,9 @@ resource "local_sensitive_file" "workshop_env" {
     s3_access_key_id     = ""
     s3_secret_access_key = ""
     s3_in_cluster        = "false"
+
+    snapshot_transfer_gsa_name   = google_service_account.snapshot_transfer.account_id
+    snapshot_transfer_project_id = var.project_id
 
     llm_provider                   = "gcp"
     llm_model                      = var.llm_model

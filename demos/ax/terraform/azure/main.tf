@@ -1,7 +1,7 @@
 # Infrastructure de l'atelier AX sur Azure :
 # - un cluster AKS 1.37 (2 nœuds x86_64, Azure CNI propulsé par Cilium) ;
-# - un Azure Container Registry en lecture anonyme : atelet (Substrate v0.3.0)
-#   ne sait pas s'authentifier auprès d'ACR ;
+# - un Azure Container Registry en lecture anonyme : atelet (Substrate) y
+#   tire l'image des sandboxes sans identifiants ;
 # - pas d'API S3 chez Azure : les snapshots vont dans rustfs, déployé dans le
 #   cluster par scripts/10-install-substrate.sh (S3_IN_CLUSTER=true) ;
 # - une ressource Azure OpenAI et un déploiement de modèle pour la passerelle LLM.
@@ -51,8 +51,8 @@ resource "azurerm_kubernetes_cluster" "this" {
     type = "SystemAssigned"
   }
 
-  # Pool de nœuds classique, de taille fixe (pas de Node Auto Provisioning) :
-  # l'installeur de Substrate labellise les nœuds présents à l'installation.
+  # Pool de nœuds classique, de taille fixe (pas de Node Auto Provisioning) : un
+  # nœud consolidé ferait perdre l'état des sandboxes non suspendues.
   node_provisioning_profile {
     mode = "Manual"
   }
@@ -140,7 +140,6 @@ resource "local_sensitive_file" "workshop_env" {
     cluster_name = var.cluster_name
     kubeconfig   = local_sensitive_file.kubeconfig.filename
 
-    image_repo       = "${azurerm_container_registry.this.login_server}/ax-workshop"
     agent_image_repo = "${azurerm_container_registry.this.login_server}/ax-workshop/ax-agent-runner"
 
     snapshot_backend     = "s3"
@@ -151,6 +150,9 @@ resource "local_sensitive_file" "workshop_env" {
     s3_access_key_id     = random_password.rustfs_access_key.result
     s3_secret_access_key = random_password.rustfs_secret_key.result
     s3_in_cluster        = "true"
+
+    snapshot_transfer_gsa_name   = ""
+    snapshot_transfer_project_id = ""
 
     llm_provider                   = "azure"
     llm_model                      = azurerm_cognitive_deployment.agent.name

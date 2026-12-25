@@ -1,6 +1,6 @@
 # Infrastructure de l'atelier AX sur Scaleway :
 # - un cluster Kapsule 1.37 (2 nœuds x86_64, taille fixe, sans mise à jour automatique) ;
-# - un namespace Container Registry public (images Substrate, AX et des sandboxes) ;
+# - un namespace Container Registry public (image des sandboxes) ;
 # - un bucket Object Storage pour les snapshots des sandboxes ;
 # - une application IAM dédiée, aux droits minimaux, dont la clé est remise au
 #   cluster (snapshots S3 + Generative APIs) : on ne confie pas la clé personnelle
@@ -55,9 +55,8 @@ resource "scaleway_k8s_pool" "workers" {
   node_type  = var.node_type
   size       = var.node_count
 
-  # Taille fixe : l'installeur Substrate pose le label ate.dev/substrate-version
-  # sur les nœuds présents au moment de l'installation ; un nœud ajouté plus tard
-  # par l'autoscaler n'hébergerait aucun worker.
+  # Taille fixe : la réduction d'un pool par l'autoscaler supprimerait des workers,
+  # et avec eux l'état des sandboxes non suspendues.
   autoscaling            = false
   autohealing            = true
   root_volume_size_in_gb = 50
@@ -128,7 +127,6 @@ resource "local_sensitive_file" "workshop_env" {
     cluster_name = var.cluster_name
     kubeconfig   = local_sensitive_file.kubeconfig.filename
 
-    image_repo       = scaleway_registry_namespace.this.endpoint
     agent_image_repo = "${scaleway_registry_namespace.this.endpoint}/ax-agent-runner"
 
     snapshot_backend     = "s3"
@@ -139,6 +137,9 @@ resource "local_sensitive_file" "workshop_env" {
     s3_access_key_id     = scaleway_iam_api_key.cluster.access_key
     s3_secret_access_key = scaleway_iam_api_key.cluster.secret_key
     s3_in_cluster        = "false"
+
+    snapshot_transfer_gsa_name   = ""
+    snapshot_transfer_project_id = ""
 
     llm_provider                   = "scaleway"
     llm_model                      = var.llm_model

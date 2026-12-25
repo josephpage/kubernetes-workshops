@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# Lanceur de l'agent : AX l'exécute quand une Task a un `goal` et pas de
+# `commands` (contrat : docs/runner.md dans google/ax).
+#
+# Entrées fournies par le runner :
+#   AX_WORKSPACE     dossier de travail de la Task (/workspace)
+#   AX_GOAL_FILE     objectif (spec.goal.text)
+#   AX_CONFIG_FILE   configuration (spec.config, en JSON) ; ici :
+#                      workdir  dossier du projet, relatif au Workspace
+#                      verify   commande de vérification, lancée avant et après
+#   AX_OUTPUT_FILE   où écrire la réponse de l'agent
+#
+# Le code de sortie est celui de la vérification finale. Le runner ne relance le
+# lanceur au resume que s'il a échoué ou a été interrompu.
+set -uo pipefail
+
+config() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get(sys.argv[2], ""))' "${AX_CONFIG_FILE}" "$1"; }
+log() { echo "[$(date +%T)] $*"; }
+
+exec >> "${AX_WORKSPACE}/agent.log" 2>&1
+
+workdir="$(config workdir)"
+verify="$(config verify)"
+cd "${AX_WORKSPACE}/${workdir}" || exit 1
+
+if [[ -n "${verify}" ]]; then
+  log "vérification avant l'agent"
+  bash -c "${verify}"
+fi
+
+log "lancement de l'agent"
+opencode run --auto "$(cat "${AX_GOAL_FILE}")" | tee "${AX_OUTPUT_FILE}"
+status=$?
+
+if [[ -n "${verify}" ]]; then
+  log "vérification après l'agent"
+  bash -c "${verify}"
+  status=$?
+fi
+log "code de sortie : ${status}"
+exit "${status}"
